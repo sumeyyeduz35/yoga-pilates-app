@@ -572,12 +572,17 @@ export default function TrackingScreen() {
             key={action.title}
   accessibilityRole="button"
   accessibilityLabel={action.title}
-  disabled={action.title !== '+ Su Ekle'}
-  onPress={() => {
-    if (action.title === '+ Su Ekle') {
-      router.push('/tracking/water');
-    }
-  }}
+disabled={
+  action.title !== '+ Su Ekle' &&
+  action.title !== 'Aktivite Ekle'
+}
+onPress={() => {
+  if (action.title === '+ Su Ekle') {
+    router.push('/tracking/water');
+  } else if (action.title === 'Aktivite Ekle') {
+    router.push('../tracking/activity');
+  }
+}}
   className="flex-1"
 
           >
