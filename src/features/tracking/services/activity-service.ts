@@ -1,20 +1,21 @@
 import { supabase } from '@/lib/supabase';
 
 import type {
-    ActivityLog,
-    ActivityLogWithType,
-    ActivityType,
-    AddAutomaticActivityInput,
-    AddManualActivityInput,
-    BaseActivityInput,
-    DeleteActivityInput,
-    UpdateActivityNotesInput,
+  ActivityLog,
+  ActivityLogWithType,
+  ActivityType,
+  AddAutomaticActivityInput,
+  AddManualActivityInput,
+  BaseActivityInput,
+  DeleteActivityInput,
+  UpdateActivityNotesInput,
+  UpdateManualActivityInput,
 } from '../types/activity';
 
 import {
-    calculateActivityCalories,
-    isValidActivityDuration,
-    isValidActivityWeight,
+  calculateActivityCalories,
+  isValidActivityDuration,
+  isValidActivityWeight,
 } from '../utils/calorie-calculator';
 
 // =========================================================
@@ -433,4 +434,165 @@ export async function deleteActivityLog({
     .eq('user_id', userId)
     .select('id')
     .single<{ id: string }>();
+}
+
+// 14. Update Manual Activity
+
+export async function updateManualActivity(
+  input: UpdateManualActivityInput,
+) {
+  const {
+    userId,
+    logId,
+    activityTypeId,
+    intensity,
+    durationSeconds,
+    performedOn,
+    distanceKm,
+    notes,
+    customName,
+  } = input;
+
+  // Validate activity input.
+
+  validateActivityInput(input);
+
+  // Prevent future activity dates.
+
+  const now = new Date();
+
+  const today = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-');
+
+  if (performedOn > today) {
+    throw new Error(
+      'Gelecek tarihli aktivite kaydedilemez.',
+    );
+  }
+
+  // Fetch the existing manual activity.
+
+  const existingResult = await supabase
+    .from('activity_logs')
+    .select('*')
+    .eq('id', logId)
+    .eq('user_id', userId)
+    .eq('source', 'manual')
+    .single<ActivityLog>();
+
+  if (
+    existingResult.error ||
+    !existingResult.data
+  ) {
+    throw new Error(
+      'Düzenlenebilir aktivite kaydı bulunamadı.',
+    );
+  }
+
+  const existingActivity = existingResult.data;
+
+  // Fetch the selected activity type.
+
+  const activityResult =
+    await getActivityTypeById(activityTypeId);
+
+  if (
+    activityResult.error ||
+    !activityResult.data
+  ) {
+    throw new Error(
+      'Aktivite türü bulunamadı.',
+    );
+  }
+
+  const activityType = activityResult.data;
+
+  // Normalize optional text fields.
+
+  const normalizedCustomName =
+    customName?.trim() || null;
+
+  const normalizedNotes =
+    notes?.trim() || null;
+
+  if (
+    activityType.slug === 'other' &&
+    !normalizedCustomName
+  ) {
+    throw new Error(
+      'Lütfen aktivitenin adını gir.',
+    );
+  }
+
+  // Determine whether calories must be recalculated.
+
+  const shouldRecalculate =
+    existingActivity.activity_type_id !==
+      activityTypeId ||
+    existingActivity.intensity !== intensity ||
+    existingActivity.duration_seconds !==
+      durationSeconds;
+
+  // Preserve historical weight and calorie values.
+
+  const calculation = shouldRecalculate
+    ? calculateActivityCalories({
+        activityType,
+        intensity,
+        durationSeconds,
+        weightKg: existingActivity.weight_kg,
+      })
+    : {
+        weightKg: existingActivity.weight_kg,
+        metValue: existingActivity.met_value,
+        caloriesBurned:
+          existingActivity.calories_burned,
+      };
+
+  // Validate calculated calories.
+
+  if (
+    calculation.caloriesBurned !== null &&
+    calculation.caloriesBurned > 99999999.99
+  ) {
+    throw new Error(
+      'Hesaplanan kalori değeri geçerli aralığı aşıyor.',
+    );
+  }
+
+  // Update the existing manual activity.
+
+  return supabase
+    .from('activity_logs')
+    .update({
+      activity_type_id: activityTypeId,
+
+      custom_name:
+        activityType.slug === 'other'
+          ? normalizedCustomName
+          : null,
+
+      intensity,
+      duration_seconds: durationSeconds,
+      performed_on: performedOn,
+
+      distance_km:
+        distanceKm == null
+          ? null
+          : Math.round(distanceKm * 1000) / 1000,
+
+      notes: normalizedNotes,
+
+      met_value: calculation.metValue,
+      calories_burned: calculation.caloriesBurned,
+    })
+    .eq('id', logId)
+    .eq('user_id', userId)
+    .eq('source', 'manual')
+    .eq('updated_at', existingActivity.updated_at)
+    .select('*')
+    .single<ActivityLog>();
 }

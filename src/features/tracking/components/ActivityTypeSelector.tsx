@@ -145,7 +145,15 @@ export function ActivityTypeSelector({
 
       {/* Main activity grid */}
 
-      <View className="mt-md flex-row flex-wrap justify-between gap-y-sm">
+      <View
+  className="mt-md"
+  style={{
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: '2%',
+    rowGap: 12,
+  }}
+>
         {mainActivities.map((activity) => {
           const isSelected =
             activity.id === selectedActivityId;
@@ -166,26 +174,24 @@ export function ActivityTypeSelector({
                 selected: isSelected,
                 disabled,
               }}
-              style={({ pressed }) => ({
-                width: '31.8%',
-                minHeight: 92,
-                padding: 10,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: isSelected
-                  ? activityColors.color
-                  : colors.border,
-                backgroundColor: isSelected
-                  ? activityColors.softColor
-                  : colors.surface,
-                alignItems: 'center',
-                justifyContent: 'center',
-                opacity: disabled
-                  ? 0.5
-                  : pressed
-                    ? 0.8
-                    : 1,
-              })}
+              style={{
+  width: '32%',
+  minHeight: 100,
+  paddingVertical: 12,
+  paddingHorizontal: 6,
+  borderRadius: 16,
+  borderWidth: 1,
+  borderColor: isSelected
+    ? activityColors.color
+    : colors.border,
+  backgroundColor: isSelected
+    ? activityColors.softColor
+    : colors.surface,
+  alignItems: 'center',
+  justifyContent: 'center',
+  flexShrink: 0,
+  opacity: disabled ? 0.5 : 1,
+}}
             >
               {isSelected && (
                 <View

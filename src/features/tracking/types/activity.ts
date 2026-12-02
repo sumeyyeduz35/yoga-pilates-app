@@ -117,6 +117,15 @@ export type BaseActivityInput = {
 
 export type AddManualActivityInput = BaseActivityInput;
 
+// 7.1. Update Manual Activity Input
+
+export type UpdateManualActivityInput = Omit<
+  BaseActivityInput,
+  'metadata'
+> & {
+  logId: string;
+};
+
 
 // 8. Automatic Activity Input
 

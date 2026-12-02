@@ -1,25 +1,27 @@
 import {
-    useMutation,
-    useQuery,
-    useQueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
 } from '@tanstack/react-query';
 
 import {
-    addAutomaticActivity,
-    addManualActivity,
-    deleteActivityLog,
-    getActivityLogs,
-    getActivityTypes,
-    getActivityWeight,
-    updateActivityNotes,
-    updateActivityWeight,
+  addAutomaticActivity,
+  addManualActivity,
+  deleteActivityLog,
+  getActivityLogs,
+  getActivityTypes,
+  getActivityWeight,
+  updateActivityNotes,
+  updateActivityWeight,
+  updateManualActivity,
 } from '../services/activity-service';
 
 import type {
-    AddAutomaticActivityInput,
-    AddManualActivityInput,
-    DeleteActivityInput,
-    UpdateActivityNotesInput,
+  AddAutomaticActivityInput,
+  AddManualActivityInput,
+  DeleteActivityInput,
+  UpdateActivityNotesInput,
+  UpdateManualActivityInput,
 } from '../types/activity';
 
 // =========================================================
@@ -287,6 +289,31 @@ export function useDeleteActivityLogMutation() {
 
     onSuccess: (_data, input) => {
       void queryClient.invalidateQueries({
+        queryKey: activityQueryKeys.userLogs(input.userId),
+      });
+    },
+  });
+}
+
+// 11. Update Manual Activity Mutation
+
+export function useUpdateManualActivityMutation() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (
+      input: UpdateManualActivityInput,
+    ) => {
+      const result = await updateManualActivity(input);
+
+      return assertNoError(
+        result,
+        'Aktivite güncellenemedi.',
+      );
+    },
+
+    onSuccess: async (_data, input) => {
+      await queryClient.invalidateQueries({
         queryKey: activityQueryKeys.userLogs(input.userId),
       });
     },

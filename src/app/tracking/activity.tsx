@@ -1,10 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import {
-    ActivityIndicator,
-    Pressable,
-    ScrollView,
-    View,
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  View,
 } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 
@@ -13,24 +13,39 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Typography } from '@/components/ui/Typography';
 
+import { ActivityPeriodSelector } from '@/features/tracking/components/ActivityPeriodSelector';
+import type { ActivityStatisticsPeriod } from '@/features/tracking/types/activity-statistics';
+
 import { ActivityHistory } from '@/features/tracking/components/ActivityHistory';
 import { AddActivityModal } from '@/features/tracking/components/AddActivityModal';
 
 import {
-    WeeklyActivityChart,
-    type ActivityChartItem,
+  WeeklyActivityChart,
+  type ActivityChartItem,
 } from '@/features/tracking/components/WeeklyActivityChart';
 
 import {
-    DEFAULT_DAILY_ACTIVITY_GOAL_MINUTES,
+  DEFAULT_DAILY_ACTIVITY_GOAL_MINUTES,
 } from '@/features/tracking/constants/activity';
 
 import {
-    useActivityLogsQuery,
+  useActivityLogsQuery,
 } from '@/features/tracking/queries/activity-queries';
 
 import { useAuth } from '@/providers/auth-provider';
 import { useTheme } from '@/providers/theme-provider';
+
+import {
+  buildMonthlyChartData,
+  calculateActivitySummary,
+} from '@/features/tracking/utils/activity-statistics';
+
+import {
+  formatActivityPeriodLabel,
+  getActivityDateRange,
+  isCurrentActivityPeriod,
+  shiftActivityPeriod,
+} from '@/features/tracking/utils/activity-date-utils';
 
 // =========================================================
 // Activity Tracking Screen
@@ -162,12 +177,19 @@ export default function ActivityTrackingScreen() {
   // Screen States
   // =======================================================
 
+  const [selectedPeriod, setSelectedPeriod] =
+    useState<ActivityStatisticsPeriod>('daily');
+
   const [selectedDate, setSelectedDate] = useState(
     () => formatLocalDate(new Date()),
   );
 
   const [weekStartKey, setWeekStartKey] = useState(
     () => formatLocalDate(getMonday(new Date())),
+  );
+
+  const [selectedMonthKey, setSelectedMonthKey] = useState(
+    () => formatLocalDate(new Date()),
   );
 
   const [isAddModalOpen, setIsAddModalOpen] =
@@ -211,6 +233,15 @@ export default function ActivityTrackingScreen() {
     parseLocalDate(weekEndKey),
   );
 
+  const monthlyDateRange = useMemo(
+    () => getActivityDateRange('monthly', selectedMonthKey),
+    [selectedMonthKey],
+  );
+  const isCurrentMonth = isCurrentActivityPeriod(
+    'monthly', selectedMonthKey, todayKey,
+  );
+  const monthLabel = formatActivityPeriodLabel('monthly', selectedMonthKey);
+
   // =======================================================
   // Activity Queries
   // =======================================================
@@ -227,7 +258,38 @@ export default function ActivityTrackingScreen() {
     weekEndKey,
   );
 
-  const dailyLogs = dailyLogsQuery.data ?? [];
+  const monthlyLogsQuery = useActivityLogsQuery(
+    userId,
+    monthlyDateRange.startDate,
+    monthlyDateRange.endDate,
+  );
+
+  const monthlySummary = useMemo(
+    () => calculateActivitySummary(monthlyLogsQuery.data ?? []),
+    [monthlyLogsQuery.data],
+  );
+
+  // =======================================================
+  // Monthly Chart Data
+  // =======================================================
+
+  const monthlyChartData = useMemo<ActivityChartItem[]>(
+    () =>
+      buildMonthlyChartData(
+        monthlyLogsQuery.data ?? [],
+        selectedMonthKey,
+      ).map((item) => ({
+        date: item.startDate,
+        label: item.label,
+        minutes: item.durationMinutes,
+      })),
+    [monthlyLogsQuery.data, selectedMonthKey],
+  );
+
+  const dailyLogs = useMemo(
+  () => dailyLogsQuery.data ?? [],
+  [dailyLogsQuery.data],
+);
 
   const isDailyDataAvailable =
     Boolean(userId) && dailyLogsQuery.isSuccess;
@@ -236,41 +298,34 @@ export default function ActivityTrackingScreen() {
   // Daily Activity Statistics
   // =======================================================
 
-  const totalDurationSeconds = dailyLogs.reduce(
-    (total, log) =>
-      total + log.duration_seconds,
-    0,
-  );
+  const dailySummary = useMemo(
+  () => calculateActivitySummary(dailyLogs),
+  [dailyLogs],
+);
 
-  const totalMinutes =
-    totalDurationSeconds / 60;
+const totalDurationSeconds =
+  dailySummary.totalDurationSeconds;
 
-  const totalCalories = dailyLogs.reduce(
-    (total, log) =>
-      total + (log.calories_burned ?? 0),
-    0,
-  );
+const totalMinutes =
+  totalDurationSeconds / 60;
 
-  const totalActivities = dailyLogs.length;
+const totalCalories =
+  dailySummary.totalCaloriesBurned;
 
-  const activitiesWithoutCalories =
-    dailyLogs.filter(
-      (log) => log.calories_burned === null,
-    ).length;
+const totalActivities =
+  dailySummary.totalActivities;
 
-  const activitiesWithCalories =
-    totalActivities - activitiesWithoutCalories;
+const activitiesWithoutCalories =
+  dailySummary.activitiesWithoutCalories;
 
-  const hasCalorieData =
-    activitiesWithCalories > 0;
+const hasCalorieData =
+  dailySummary.activitiesWithCalories > 0;
 
-  const completedActivities = dailyLogs.filter(
-    (log) => log.status === 'completed',
-  ).length;
+const completedActivities =
+  dailySummary.completedActivities;
 
-  const partialActivities = dailyLogs.filter(
-    (log) => log.status === 'partial',
-  ).length;
+const partialActivities =
+  dailySummary.partialActivities;
 
   const progress = Math.min(
     Math.max(
@@ -283,6 +338,17 @@ export default function ActivityTrackingScreen() {
   const progressPercent = Math.round(
     (totalMinutes / dailyGoalMinutes) * 100,
   );
+// =======================================================
+// Weekly Activity Statistics
+// =======================================================
+
+const weeklySummary = useMemo(
+  () =>
+    calculateActivitySummary(
+      weeklyLogsQuery.data ?? [],
+    ),
+  [weeklyLogsQuery.data],
+);
 
   // =======================================================
   // Weekly Chart Data
@@ -410,552 +476,1288 @@ export default function ActivityTrackingScreen() {
           </View>
         </View>
 
-        {/* Calendar */}
-
         <View className="mb-lg">
-          <View className="mb-sm flex-row items-center justify-between">
-            <View className="flex-1">
-              <Typography variant="label">
-                {selectedDate === todayKey
-                  ? 'Bugün'
-                  : formatDisplayDate(
-                      selectedDate,
-                    )}
-              </Typography>
-
-              <Typography
-                variant="caption"
-                tone="muted"
-                className="mt-xs"
-              >
-                {selectedDate === todayKey
-                  ? formatDisplayDate(
-                      selectedDate,
-                    )
-                  : 'Seçilen gün'}
-              </Typography>
-            </View>
-
-            <Pressable
-              onPress={handleGoToToday}
-              accessibilityRole="button"
-              accessibilityLabel="Bugüne dön"
-              className="min-h-11 flex-row items-center gap-xs rounded-full border px-md"
-              style={{
-                backgroundColor:
-                  colors.primarySoft,
-                borderColor: colors.primary,
-              }}
-            >
-              <Ionicons
-                name="calendar-outline"
-                size={17}
-                color={colors.primary}
-              />
-
-              <Typography
-                variant="caption"
-                tone="primary"
-              >
-                Bugün
-              </Typography>
-            </Pressable>
-          </View>
-
-          {/* Week navigation */}
-
-          <View className="mb-sm flex-row items-center justify-between">
-            <Pressable
-              onPress={() =>
-                handleChangeWeek(-1)
-              }
-              accessibilityRole="button"
-              accessibilityLabel="Önceki hafta"
-              className="h-11 w-11 items-center justify-center rounded-full bg-surface"
-            >
-              <Ionicons
-                name="chevron-back"
-                size={20}
-                color={colors.text}
-              />
-            </Pressable>
-
-            <View className="flex-1 items-center">
-              <Typography variant="caption">
-                {weekRangeLabel}
-              </Typography>
-            </View>
-
-            <Pressable
-              onPress={() =>
-                handleChangeWeek(1)
-              }
-              disabled={isCurrentWeek}
-              accessibilityRole="button"
-              accessibilityLabel="Sonraki hafta"
-              accessibilityState={{
-                disabled: isCurrentWeek,
-              }}
-              className="h-11 w-11 items-center justify-center rounded-full bg-surface"
-              style={{
-                opacity: isCurrentWeek ? 0.4 : 1,
-              }}
-            >
-              <Ionicons
-                name="chevron-forward"
-                size={20}
-                color={colors.text}
-              />
-            </Pressable>
-          </View>
-
-          {/* Weekly date strip */}
-
-          <View className="flex-row gap-xs">
-            {weekDays.map((day) => {
-              const isSelected =
-                day.dateKey === selectedDate;
-
-              const isToday =
-                day.dateKey === todayKey;
-
-              const isFuture =
-                day.dateKey > todayKey;
-
-              const hasActivity =
-                (weeklyLogsQuery.data ?? [])
-                  .some(
-                    (log) =>
-                      log.performed_on ===
-                      day.dateKey,
-                  );
-
-              return (
-                <Pressable
-                  key={day.dateKey}
-                  onPress={() =>
-                    handleSelectDate(
-                      day.dateKey,
-                    )
-                  }
-                  disabled={isFuture}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    formatDisplayDate(
-                      day.dateKey,
-                    )
-                  }
-                  accessibilityState={{
-                    selected: isSelected,
-                    disabled: isFuture,
-                  }}
-                  className="flex-1 items-center justify-center border"
-                  style={{
-                    minHeight: 65,
-                    minWidth: 0,
-                    borderRadius: 12,
-                    backgroundColor: isSelected
-                      ? colors.primary
-                      : isToday
-                        ? colors.primarySoft
-                        : colors.surface,
-                    borderColor:
-                      isSelected || isToday
-                        ? colors.primary
-                        : colors.border,
-                    opacity: isFuture ? 0.4 : 1,
-                  }}
-                >
-                  <Typography
-                    variant="caption"
-                    style={{
-                      fontSize: 10,
-                      color: isSelected
-                        ? colors.surface
-                        : colors.textMuted,
-                    }}
-                  >
-                    {day.label}
-                  </Typography>
-
-                  <Typography
-                    variant="label"
-                    className="mt-xs"
-                    style={{
-                      color: isSelected
-                        ? colors.surface
-                        : colors.text,
-                    }}
-                  >
-                    {day.day}
-                  </Typography>
-
-                  <View
-                    className="mt-xs"
-                    style={{
-                      width: 5,
-                      height: 5,
-                      borderRadius: 9999,
-                      backgroundColor:
-                        hasActivity
-                          ? isSelected
-                            ? colors.surface
-                            : colors.primary
-                          : 'transparent',
-                    }}
-                  />
-                </Pressable>
-              );
-            })}
-          </View>
+          <ActivityPeriodSelector
+            value={selectedPeriod}
+            onChange={setSelectedPeriod}
+          />
         </View>
 
-        {/* Daily activity progress */}
+        {selectedPeriod !== 'monthly' && (
+          <>
+            {/* Calendar */}
 
-        <Card
-          padding="lg"
-          variant="outlined"
-          className="mb-lg"
-        >
-          <View className="mb-md flex-row items-center justify-between">
-            <Typography
-              variant="h3"
-              className="flex-1"
-            >
-              Günlük Egzersiz Hedefi
-            </Typography>
+            <View className="mb-lg">
+              <View className="mb-sm flex-row items-center justify-between">
+                <View className="flex-1">
+                  <Typography variant="label">
+                    {selectedPeriod === 'weekly'
+                      ? (isCurrentWeek ? 'Bu Hafta' : 'Seçilen Hafta')
+                      : selectedDate === todayKey
+                      ? 'Bugün'
+                      : formatDisplayDate(
+                          selectedDate,
+                        )}
+                  </Typography>
 
-            <Ionicons
-              name="flag-outline"
-              size={22}
-              color={activityColor}
-            />
-          </View>
+                  <Typography
+                    variant="caption"
+                    tone="muted"
+                    className="mt-xs"
+                  >
+                    {selectedPeriod === 'weekly'
+                      ? 'Haftalık aktivite özeti'
+                      : selectedDate === todayKey
+                      ? formatDisplayDate(
+                          selectedDate,
+                        )
+                      : 'Seçilen gün'}
+                  </Typography>
+                </View>
 
-          {!userId ? (
-            <View className="items-center py-xl">
-              <Ionicons
-                name="person-circle-outline"
-                size={36}
-                color={colors.textMuted}
-              />
-
-              <Typography
-                variant="bodySmall"
-                tone="muted"
-                className="mt-md text-center"
-              >
-                Aktivite takibi için giriş
-                yapmalısın.
-              </Typography>
-            </View>
-          ) : dailyLogsQuery.isLoading ? (
-            <View className="items-center py-xl">
-              <ActivityIndicator
-                size="small"
-                color={activityColor}
-              />
-
-              <Typography
-                variant="caption"
-                tone="muted"
-                className="mt-md"
-              >
-                Aktivite verileri yükleniyor...
-              </Typography>
-            </View>
-          ) : dailyLogsQuery.isError ? (
-            <View className="items-center py-lg">
-              <Typography
-                variant="bodySmall"
-                tone="danger"
-                className="text-center"
-              >
-                Aktivite verileri yüklenemedi.
-              </Typography>
-
-              <Button
-                label="Tekrar Dene"
-                variant="outline"
-                size="sm"
-                className="mt-md"
-                onPress={() => {
-                  void dailyLogsQuery.refetch();
-                }}
-              />
-            </View>
-          ) : (
-            <View className="items-center">
-              {/* Circular progress indicator */}
-
-              <View
-                style={{
-                  width: CIRCLE_SIZE,
-                  height: CIRCLE_SIZE,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-                accessibilityLabel={
-                  `${formatMinutes(
-                    totalDurationSeconds,
-                  )} dakika, yüzde ${progressPercent} tamamlandı`
-                }
-              >
-                <Svg
-                  width={CIRCLE_SIZE}
-                  height={CIRCLE_SIZE}
-                  viewBox={`0 0 ${CIRCLE_SIZE} ${CIRCLE_SIZE}`}
+                <Pressable
+                  onPress={handleGoToToday}
+                  accessibilityRole="button"
+                  accessibilityLabel="Bugüne dön"
+                  className="min-h-11 flex-row items-center gap-xs rounded-full border px-md"
                   style={{
-                    position: 'absolute',
-                    transform: [
-                      { rotate: '-90deg' },
-                    ],
+                    backgroundColor:
+                      colors.primarySoft,
+                    borderColor: colors.primary,
                   }}
                 >
-                  <Circle
-                    cx={CIRCLE_SIZE / 2}
-                    cy={CIRCLE_SIZE / 2}
-                    r={CIRCLE_RADIUS}
-                    stroke={
-                      isDark
-                        ? colors.surfaceMuted
-                        : colors.primarySoft
-                    }
-                    strokeWidth={CIRCLE_STROKE}
-                    fill="none"
+                  <Ionicons
+                    name="calendar-outline"
+                    size={17}
+                    color={colors.primary}
                   />
-
-                  {progress > 0 && (
-                    <Circle
-                      cx={CIRCLE_SIZE / 2}
-                      cy={CIRCLE_SIZE / 2}
-                      r={CIRCLE_RADIUS}
-                      stroke={activityColor}
-                      strokeWidth={
-                        CIRCLE_STROKE
-                      }
-                      strokeLinecap="round"
-                      strokeDasharray={
-                        `${CIRCLE_CIRCUMFERENCE} ${CIRCLE_CIRCUMFERENCE}`
-                      }
-                      strokeDashoffset={
-                        CIRCLE_CIRCUMFERENCE *
-                        (1 - progress)
-                      }
-                      fill="none"
-                    />
-                  )}
-                </Svg>
-
-                <View className="items-center">
-                  <YogaIcon
-                    size={34}
-                    color={activityColor}
-                  />
-
-                  <Typography
-                    variant="display"
-                    className="mt-sm"
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    style={{
-                      maxWidth: 170,
-                    }}
-                  >
-                    {formatMinutes(
-                      totalDurationSeconds,
-                    )}{' '}
-                    dk
-                  </Typography>
-
-                  <Typography
-                    variant="bodySmall"
-                    tone="muted"
-                  >
-                    / {dailyGoalMinutes} dk
-                  </Typography>
 
                   <Typography
                     variant="caption"
                     tone="primary"
-                    className="mt-sm"
                   >
-                    %{progressPercent} tamamlandı
+                    Bugün
                   </Typography>
-                </View>
+                </Pressable>
               </View>
 
-              {totalMinutes >=
-                dailyGoalMinutes && (
-                <View className="mt-md flex-row items-center gap-xs">
-                  <Ionicons
-                    name="checkmark-circle"
-                    size={18}
-                    color={colors.success}
-                  />
+              {/* Week navigation */}
 
-                  <Typography
-                    variant="caption"
-                    style={{
-                      color: colors.success,
-                    }}
-                  >
-                    Günlük hedefine ulaştın!
+              <View className="mb-sm flex-row items-center justify-between">
+                <Pressable
+                  onPress={() =>
+                    handleChangeWeek(-1)
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel="Önceki hafta"
+                  className="h-11 w-11 items-center justify-center rounded-full bg-surface"
+                >
+                  <Ionicons
+                    name="chevron-back"
+                    size={20}
+                    color={colors.text}
+                  />
+                </Pressable>
+
+                <View className="flex-1 items-center">
+                  <Typography variant="caption">
+                    {weekRangeLabel}
                   </Typography>
                 </View>
+
+                <Pressable
+                  onPress={() =>
+                    handleChangeWeek(1)
+                  }
+                  disabled={isCurrentWeek}
+                  accessibilityRole="button"
+                  accessibilityLabel="Sonraki hafta"
+                  accessibilityState={{
+                    disabled: isCurrentWeek,
+                  }}
+                  className="h-11 w-11 items-center justify-center rounded-full bg-surface"
+                  style={{
+                    opacity: isCurrentWeek ? 0.4 : 1,
+                  }}
+                >
+                  <Ionicons
+                    name="chevron-forward"
+                    size={20}
+                    color={colors.text}
+                  />
+                </Pressable>
+              </View>
+
+              {selectedPeriod === 'daily' && (
+                <>
+                  {/* Weekly date strip */}
+
+                  <View className="flex-row gap-xs">
+                    {weekDays.map((day) => {
+                      const isSelected =
+                        day.dateKey === selectedDate;
+
+                      const isToday =
+                        day.dateKey === todayKey;
+
+                      const isFuture =
+                        day.dateKey > todayKey;
+
+                      const hasActivity =
+                        (weeklyLogsQuery.data ?? [])
+                          .some(
+                            (log) =>
+                              log.performed_on ===
+                              day.dateKey,
+                          );
+
+                      return (
+                        <Pressable
+                          key={day.dateKey}
+                          onPress={() =>
+                            handleSelectDate(
+                              day.dateKey,
+                            )
+                          }
+                          disabled={isFuture}
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            formatDisplayDate(
+                              day.dateKey,
+                            )
+                          }
+                          accessibilityState={{
+                            selected: isSelected,
+                            disabled: isFuture,
+                          }}
+                          className="flex-1 items-center justify-center border"
+                          style={{
+                            minHeight: 65,
+                            minWidth: 0,
+                            borderRadius: 12,
+                            backgroundColor: isSelected
+                              ? colors.primary
+                              : isToday
+                                ? colors.primarySoft
+                                : colors.surface,
+                            borderColor:
+                              isSelected || isToday
+                                ? colors.primary
+                                : colors.border,
+                            opacity: isFuture ? 0.4 : 1,
+                          }}
+                        >
+                          <Typography
+                            variant="caption"
+                            style={{
+                              fontSize: 10,
+                              color: isSelected
+                                ? colors.surface
+                                : colors.textMuted,
+                            }}
+                          >
+                            {day.label}
+                          </Typography>
+
+                          <Typography
+                            variant="label"
+                            className="mt-xs"
+                            style={{
+                              color: isSelected
+                                ? colors.surface
+                                : colors.text,
+                            }}
+                          >
+                            {day.day}
+                          </Typography>
+
+                          <View
+                            className="mt-xs"
+                            style={{
+                              width: 5,
+                              height: 5,
+                              borderRadius: 9999,
+                              backgroundColor:
+                                hasActivity
+                                  ? isSelected
+                                    ? colors.surface
+                                    : colors.primary
+                                  : 'transparent',
+                            }}
+                          />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
               )}
             </View>
-          )}
+          </>
+        )}
 
-          {/* Daily activity summary */}
+        {selectedPeriod === 'daily' && (
+          <>
+            {/* Daily activity progress */}
 
-          {isDailyDataAvailable && (
-            <>
-              <View className="my-lg border-t border-border" />
+            <Card
+              padding="lg"
+              variant="outlined"
+              className="mb-lg"
+            >
+              <View className="mb-md flex-row items-center justify-between">
+                <Typography
+                  variant="h3"
+                  className="flex-1"
+                >
+                  Günlük Egzersiz Hedefi
+                </Typography>
 
-              <View className="flex-row">
-                {/* Calories */}
-
-                <View className="flex-1 items-center px-xs">
-                  <View
-                    className="h-11 w-11 items-center justify-center rounded-xl"
-                    style={{
-                      backgroundColor:
-                        colors.surfaceMuted,
-                    }}
-                  >
-                    <Ionicons
-                      name="flame-outline"
-                      size={25}
-                      color={colors.accent}
-                    />
-                  </View>
-
-                  <Typography
-                    variant="h2"
-                    className="mt-sm"
-                  >
-                    {totalActivities === 0
-                      ? '0 kcal'
-                      : hasCalorieData
-                        ? `${Math.round(
-                            totalCalories,
-                          ).toLocaleString(
-                            'tr-TR',
-                          )} kcal`
-                        : '—'}
-                  </Typography>
-
-                  <Typography
-                    variant="caption"
-                    tone="muted"
-                    className="mt-xs text-center"
-                  >
-                    Tahmini Yakılan Kalori
-                  </Typography>
-                </View>
-
-                <View
-                  style={{
-                    width: 1,
-                    backgroundColor:
-                      colors.border,
-                  }}
+                <Ionicons
+                  name="flag-outline"
+                  size={22}
+                  color={activityColor}
                 />
-
-                {/* Activity count */}
-
-                <View className="flex-1 items-center px-xs">
-                  <View className="h-11 w-11 items-center justify-center rounded-xl bg-primary-soft">
-                    <Ionicons
-                      name="fitness-outline"
-                      size={25}
-                      color={activityColor}
-                    />
-                  </View>
-
-                  <Typography
-                    variant="h2"
-                    className="mt-sm"
-                  >
-                    {totalActivities}
-                  </Typography>
-
-                  <Typography
-                    variant="caption"
-                    tone="muted"
-                    className="mt-xs text-center"
-                  >
-                    Aktivite Kaydı
-                  </Typography>
-                </View>
               </View>
 
-              {/* Missing calorie information */}
-
-              {activitiesWithoutCalories > 0 && (
-                <View className="mt-md flex-row items-start gap-xs">
+              {!userId ? (
+                <View className="items-center py-xl">
                   <Ionicons
-                    name="information-circle-outline"
-                    size={17}
+                    name="person-circle-outline"
+                    size={36}
                     color={colors.textMuted}
                   />
 
                   <Typography
-                    variant="caption"
+                    variant="bodySmall"
                     tone="muted"
-                    className="flex-1"
+                    className="mt-md text-center"
                   >
-                    {activitiesWithoutCalories}{' '}
-                    aktivite için kalori hesabı
-                    bulunmuyor. Bu kayıtlar kalori
-                    toplamına dahil edilmedi.
+                    Aktivite takibi için giriş
+                    yapmalısın.
                   </Typography>
                 </View>
-              )}
+              ) : dailyLogsQuery.isLoading ? (
+                <View className="items-center py-xl">
+                  <ActivityIndicator
+                    size="small"
+                    color={activityColor}
+                  />
 
-              {/* Completion statistics */}
+                  <Typography
+                    variant="caption"
+                    tone="muted"
+                    className="mt-md"
+                  >
+                    Aktivite verileri yükleniyor...
+                  </Typography>
+                </View>
+              ) : dailyLogsQuery.isError ? (
+                <View className="items-center py-lg">
+                  <Typography
+                    variant="bodySmall"
+                    tone="danger"
+                    className="text-center"
+                  >
+                    Aktivite verileri yüklenemedi.
+                  </Typography>
 
-              {totalActivities > 0 && (
-                <View className="mt-md flex-row flex-wrap items-center justify-center gap-md">
-                  <View className="flex-row items-center gap-xs">
-                    <Ionicons
-                      name="checkmark-circle-outline"
-                      size={16}
-                      color={colors.success}
-                    />
+                  <Button
+                    label="Tekrar Dene"
+                    variant="outline"
+                    size="sm"
+                    className="mt-md"
+                    onPress={() => {
+                      void dailyLogsQuery.refetch();
+                    }}
+                  />
+                </View>
+              ) : (
+                <View className="items-center">
+                  {/* Circular progress indicator */}
 
-                    <Typography
-                      variant="caption"
-                      tone="muted"
+                  <View
+                    style={{
+                      width: CIRCLE_SIZE,
+                      height: CIRCLE_SIZE,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                    accessibilityLabel={
+                      `${formatMinutes(
+                        totalDurationSeconds,
+                      )} dakika, yüzde ${progressPercent} tamamlandı`
+                    }
+                  >
+                    <Svg
+                      width={CIRCLE_SIZE}
+                      height={CIRCLE_SIZE}
+                      viewBox={`0 0 ${CIRCLE_SIZE} ${CIRCLE_SIZE}`}
+                      style={{
+                        position: 'absolute',
+                        transform: [
+                          { rotate: '-90deg' },
+                        ],
+                      }}
                     >
-                      {completedActivities}{' '}
-                      tamamlandı
-                    </Typography>
+                      <Circle
+                        cx={CIRCLE_SIZE / 2}
+                        cy={CIRCLE_SIZE / 2}
+                        r={CIRCLE_RADIUS}
+                        stroke={
+                          isDark
+                            ? colors.surfaceMuted
+                            : colors.primarySoft
+                        }
+                        strokeWidth={CIRCLE_STROKE}
+                        fill="none"
+                      />
+
+                      {progress > 0 && (
+                        <Circle
+                          cx={CIRCLE_SIZE / 2}
+                          cy={CIRCLE_SIZE / 2}
+                          r={CIRCLE_RADIUS}
+                          stroke={activityColor}
+                          strokeWidth={
+                            CIRCLE_STROKE
+                          }
+                          strokeLinecap="round"
+                          strokeDasharray={
+                            `${CIRCLE_CIRCUMFERENCE} ${CIRCLE_CIRCUMFERENCE}`
+                          }
+                          strokeDashoffset={
+                            CIRCLE_CIRCUMFERENCE *
+                            (1 - progress)
+                          }
+                          fill="none"
+                        />
+                      )}
+                    </Svg>
+
+                    <View className="items-center">
+                      <YogaIcon
+                        size={34}
+                        color={activityColor}
+                      />
+
+                      <Typography
+                        variant="display"
+                        className="mt-sm"
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        style={{
+                          maxWidth: 170,
+                        }}
+                      >
+                        {formatMinutes(
+                          totalDurationSeconds,
+                        )}{' '}
+                        dk
+                      </Typography>
+
+                      <Typography
+                        variant="bodySmall"
+                        tone="muted"
+                      >
+                        / {dailyGoalMinutes} dk
+                      </Typography>
+
+                      <Typography
+                        variant="caption"
+                        tone="primary"
+                        className="mt-sm"
+                      >
+                        %{progressPercent} tamamlandı
+                      </Typography>
+                    </View>
                   </View>
 
-                  {partialActivities > 0 && (
-                    <View className="flex-row items-center gap-xs">
+                  {totalMinutes >=
+                    dailyGoalMinutes && (
+                    <View className="mt-md flex-row items-center gap-xs">
                       <Ionicons
-                        name="time-outline"
-                        size={16}
-                        color={colors.warning}
+                        name="checkmark-circle"
+                        size={18}
+                        color={colors.success}
                       />
 
                       <Typography
                         variant="caption"
-                        tone="muted"
+                        style={{
+                          color: colors.success,
+                        }}
                       >
-                        {partialActivities}{' '}
-                        kısmi kayıt
+                        Günlük hedefine ulaştın!
                       </Typography>
                     </View>
                   )}
                 </View>
               )}
-            </>
-          )}
-        </Card>
+
+              {/* Daily activity summary */}
+
+              {isDailyDataAvailable && (
+                <>
+                  <View className="my-lg border-t border-border" />
+                  <Typography variant="h3" className="mb-md">
+                    Günlük Aktivite Özeti
+                  </Typography>
+
+                  <View className="flex-row gap-sm">
+                    {/* Calories */}
+                    <View
+                      className="flex-1 items-center rounded-xl border border-border p-md"
+                      style={{ backgroundColor: colors.surfaceMuted, minWidth: 0 }}
+                    >
+                      <View
+                        className="h-11 w-11 items-center justify-center rounded-xl"
+                        style={{ backgroundColor: colors.surface }}
+                      >
+                        <Ionicons name="flame-outline" size={25} color={colors.accent} />
+                      </View>
+                      <Typography
+                        variant="h2"
+                        className="mt-sm"
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {totalActivities === 0
+                          ? '0 kcal'
+                          : hasCalorieData
+                            ? `${Math.round(totalCalories).toLocaleString('tr-TR')} kcal`
+                            : '—'}
+                      </Typography>
+                      <Typography variant="caption" tone="muted" className="mt-xs text-center">
+                        Tahmini Yakılan Kalori
+                      </Typography>
+                    </View>
+                    {/* Activity count */}
+                    <View
+                      className="flex-1 items-center rounded-xl border border-border p-md"
+                      style={{ backgroundColor: colors.surfaceMuted, minWidth: 0 }}
+                    >
+                      <View
+                        className="h-11 w-11 items-center justify-center rounded-xl"
+                        style={{ backgroundColor: colors.primarySoft }}
+                      >
+                        <Ionicons name="fitness-outline" size={25} color={activityColor} />
+                      </View>
+                      <Typography
+                        variant="h2"
+                        className="mt-sm"
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {totalActivities}
+                      </Typography>
+                      <Typography variant="caption" tone="muted" className="mt-xs text-center">
+                        Aktivite Kaydı
+                      </Typography>
+                    </View>
+                  </View>
+
+                  <View className="mt-sm flex-row gap-sm">
+                    {/* Distance */}
+                    <View
+                      className="flex-1 items-center rounded-xl border border-border p-md"
+                      style={{ backgroundColor: colors.surfaceMuted, minWidth: 0 }}
+                    >
+                      <View
+                        className="h-11 w-11 items-center justify-center rounded-xl"
+                        style={{ backgroundColor: colors.surface }}
+                      >
+                        <Ionicons name="navigate-outline" size={25} color={activityColor} />
+                      </View>
+                      <Typography
+                        variant="h2"
+                        className="mt-sm"
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {totalActivities === 0
+                          ? '0 km'
+                          : dailySummary.activitiesWithDistance > 0
+                            ? `${dailySummary.totalDistanceKm.toLocaleString('tr-TR', { maximumFractionDigits: 3 })} km`
+                            : '—'}
+                      </Typography>
+                      <Typography variant="caption" tone="muted" className="mt-xs text-center">
+                        Kaydedilen Mesafe
+                      </Typography>
+                    </View>
+                    {/* Completed activities */}
+                    <View
+                      className="flex-1 items-center rounded-xl border border-border p-md"
+                      style={{ backgroundColor: colors.surfaceMuted, minWidth: 0 }}
+                    >
+                      <View
+                        className="h-11 w-11 items-center justify-center rounded-xl"
+                        style={{ backgroundColor: colors.primarySoft }}
+                      >
+                        <Ionicons name="checkmark-circle-outline" size={25} color={colors.success} />
+                      </View>
+                      <Typography
+                        variant="h2"
+                        className="mt-sm"
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.75}
+                      >
+                        {`${completedActivities}/${totalActivities}`}
+                      </Typography>
+                      <Typography variant="caption" tone="muted" className="mt-xs text-center">
+                        Tamamlanan Aktivite
+                      </Typography>
+                    </View>
+                  </View>
+
+                  {/* Missing calorie information */}
+                  {activitiesWithoutCalories > 0 && (
+                    <View className="mt-md flex-row items-start gap-xs">
+                      <Ionicons name="information-circle-outline" size={17} color={colors.textMuted} />
+                      <Typography variant="caption" tone="muted" className="flex-1">
+                        {activitiesWithoutCalories}{' '}
+                        aktivite için kalori hesabı bulunmuyor.
+                        Bu kayıtlar kalori toplamına dahil edilmedi.
+                      </Typography>
+                    </View>
+                  )}
+
+                  {/* Partial activity information */}
+                  {partialActivities > 0 && (
+                    <View className="mt-md flex-row items-start gap-xs">
+                      <Ionicons name="time-outline" size={17} color={colors.warning} />
+                      <Typography variant="caption" tone="muted" className="flex-1">
+                        {partialActivities}{' '}kısmi aktivite kaydı bulunuyor.
+                      </Typography>
+                    </View>
+                  )}
+                </>
+              )}
+            </Card>
+          </>
+        )}
+
+        {selectedPeriod === 'weekly' && (
+          <>
+            {/* Weekly activity chart */}
+
+            <View className="mt-xl">
+              <View className="mb-md flex-row items-center justify-between">
+                <View className="flex-1 pr-sm">
+                  <Typography variant="h2">
+                    Haftalık Aktiviten
+                  </Typography>
+
+                  <Typography
+                    variant="caption"
+                    tone="muted"
+                    className="mt-xs"
+                  >
+                    Günlük egzersiz sürelerin
+                  </Typography>
+                </View>
+
+                <Typography
+                  variant="caption"
+                  tone="primary"
+                >
+                  {isCurrentWeek
+                    ? 'Bu Hafta'
+                    : 'Seçilen Hafta'}
+                </Typography>
+              </View>
+
+              <Card padding="md" variant="outlined">
+                {!userId ? (
+                  <Typography
+                    variant="bodySmall"
+                    tone="muted"
+                    className="py-lg text-center"
+                  >
+                    Haftalık aktiviteni görmek için
+                    giriş yapmalısın.
+                  </Typography>
+                ) : weeklyLogsQuery.isLoading ? (
+                  <View className="items-center py-xl">
+                    <ActivityIndicator
+                      color={activityColor}
+                    />
+
+                    <Typography
+                      variant="caption"
+                      tone="muted"
+                      className="mt-md"
+                    >
+                      Haftalık kayıtlar
+                      yükleniyor...
+                    </Typography>
+                  </View>
+                ) : weeklyLogsQuery.isError ? (
+                  <View className="items-center py-md">
+                    <Typography
+                      variant="bodySmall"
+                      tone="danger"
+                      className="text-center"
+                    >
+                      Haftalık kayıtlar yüklenemedi.
+                    </Typography>
+
+                    <Button
+                      label="Tekrar Dene"
+                      variant="outline"
+                      size="sm"
+                      className="mt-md"
+                      onPress={() => {
+                        void weeklyLogsQuery.refetch();
+                      }}
+                    />
+                  </View>
+                ) : (
+                  <>
+                  {/* Weekly activity statistics */}
+
+    <View className="mb-lg">
+
+      {/* First statistics row */}
+
+      <View className="flex-row gap-sm">
+        <View
+          className="flex-1 items-center rounded-xl border border-border p-md"
+          style={{
+            backgroundColor: colors.surfaceMuted,
+            minWidth: 0,
+          }}
+        >
+          <Ionicons
+            name="time-outline"
+            size={26}
+            color={activityColor}
+          />
+
+          <Typography
+            variant="h2"
+            className="mt-sm"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+          >
+            {formatMinutes(
+              weeklySummary.totalDurationSeconds,
+            )} dk
+          </Typography>
+
+          <Typography
+            variant="caption"
+            tone="muted"
+            className="mt-xs text-center"
+          >
+            Toplam Egzersiz Süresi
+          </Typography>
+        </View>
+
+        <View
+          className="flex-1 items-center rounded-xl border border-border p-md"
+          style={{
+            backgroundColor: colors.surfaceMuted,
+            minWidth: 0,
+          }}
+        >
+          <Ionicons
+            name="flame-outline"
+            size={26}
+            color={colors.accent}
+          />
+
+          <Typography
+            variant="h2"
+            className="mt-sm"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+          >
+            {weeklySummary.totalActivities === 0
+              ? '0 kcal'
+              : weeklySummary.activitiesWithCalories > 0
+                ? `${Math.round(
+                    weeklySummary.totalCaloriesBurned,
+                  ).toLocaleString('tr-TR')} kcal`
+                : '—'}
+          </Typography>
+
+          <Typography
+            variant="caption"
+            tone="muted"
+            className="mt-xs text-center"
+          >
+            Tahmini Yakılan Kalori
+          </Typography>
+        </View>
+      </View>
+
+      {/* Second statistics row */}
+
+      <View className="mt-sm flex-row gap-sm">
+        <View
+          className="flex-1 items-center rounded-xl border border-border p-md"
+          style={{
+            backgroundColor: colors.surfaceMuted,
+            minWidth: 0,
+          }}
+        >
+          <Ionicons
+            name="fitness-outline"
+            size={26}
+            color={activityColor}
+          />
+
+          <Typography
+            variant="h2"
+            className="mt-sm"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+          >
+            {weeklySummary.totalActivities}
+          </Typography>
+
+          <Typography
+            variant="caption"
+            tone="muted"
+            className="mt-xs text-center"
+          >
+            Toplam Aktivite
+          </Typography>
+        </View>
+
+        <View
+          className="flex-1 items-center rounded-xl border border-border p-md"
+          style={{
+            backgroundColor: colors.surfaceMuted,
+            minWidth: 0,
+          }}
+        >
+          <Ionicons
+            name="navigate-outline"
+            size={26}
+            color={activityColor}
+          />
+
+          <Typography
+            variant="h2"
+            className="mt-sm"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+          >
+            {weeklySummary.totalActivities === 0
+              ? '0 km'
+              : weeklySummary.activitiesWithDistance > 0
+                ? `${weeklySummary.totalDistanceKm.toLocaleString(
+                    'tr-TR',
+                    {
+                      maximumFractionDigits: 3,
+                    },
+                  )} km`
+                : '—'}
+          </Typography>
+
+          <Typography
+            variant="caption"
+            tone="muted"
+            className="mt-xs text-center"
+          >
+            Kaydedilen Mesafe
+          </Typography>
+        </View>
+      </View>
+
+      {/* Third statistics row */}
+
+      <View className="mt-sm flex-row gap-sm">
+        <View
+          className="flex-1 items-center rounded-xl border border-border p-md"
+          style={{
+            backgroundColor: colors.surfaceMuted,
+            minWidth: 0,
+          }}
+        >
+          <Ionicons
+            name="calendar-outline"
+            size={26}
+            color={activityColor}
+          />
+
+          <Typography
+            variant="h2"
+            className="mt-sm"
+          >
+            {weeklySummary.activeDays}/7
+          </Typography>
+
+          <Typography
+            variant="caption"
+            tone="muted"
+            className="mt-xs text-center"
+          >
+            Aktif Gün
+          </Typography>
+        </View>
+
+        <View
+          className="flex-1 items-center rounded-xl border border-border p-md"
+          style={{
+            backgroundColor: colors.surfaceMuted,
+            minWidth: 0,
+          }}
+        >
+          <Ionicons
+            name="checkmark-circle-outline"
+            size={26}
+            color={colors.success}
+          />
+
+          <Typography
+            variant="h2"
+            className="mt-sm"
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+          >
+            {weeklySummary.completedActivities}/
+            {weeklySummary.totalActivities}
+          </Typography>
+
+          <Typography
+            variant="caption"
+            tone="muted"
+            className="mt-xs text-center"
+          >
+            Tamamlanan Aktivite
+          </Typography>
+        </View>
+      </View>
+
+      {/* Missing calorie information */}
+
+      {weeklySummary.activitiesWithoutCalories > 0 && (
+        <View className="mt-md flex-row items-start gap-xs">
+          <Ionicons
+            name="information-circle-outline"
+            size={17}
+            color={colors.textMuted}
+          />
+
+          <Typography
+            variant="caption"
+            tone="muted"
+            className="flex-1"
+          >
+            {weeklySummary.activitiesWithoutCalories}{' '}
+            aktivite için kalori hesabı bulunmuyor.
+            Bu kayıtlar kalori toplamına dahil edilmedi.
+          </Typography>
+        </View>
+      )}
+
+      {/* Partial activity information */}
+
+      {weeklySummary.partialActivities > 0 && (
+        <View className="mt-md flex-row items-start gap-xs">
+          <Ionicons
+            name="time-outline"
+            size={17}
+            color={colors.warning}
+          />
+
+          <Typography
+            variant="caption"
+            tone="muted"
+            className="flex-1"
+          >
+            {weeklySummary.partialActivities}{' '}
+            kısmi aktivite kaydı bulunuyor.
+          </Typography>
+        </View>
+      )}
+
+    </View>
+
+    <View className="mb-lg border-t border-border" />
+
+    <Typography
+      variant="label"
+      className="mb-md"
+    >
+      Haftalık Egzersiz Süresi
+    </Typography>
+                    <WeeklyActivityChart
+                      data={weeklyChartData}
+                    />
+
+                    <Typography
+                      variant="caption"
+                      tone="muted"
+                      className="mt-lg text-center"
+                    >
+                      {weeklyChartData.every(
+                        (day) => day.minutes === 0,
+                      )
+                        ? 'Bu hafta henüz aktivite kaydı bulunmuyor.'
+                        : 'Haftanın günlük egzersiz süreleri (dk).'}
+                    </Typography>
+                  </>
+                )}
+              </Card>
+            </View>
+          </>
+        )}
+
+        {selectedPeriod === 'monthly' && (
+          <>
+            {/* Monthly activity statistics */}
+            <View className="mt-xl">
+              <View className="mb-md flex-row items-center justify-between">
+                <Typography variant="h2" className="flex-1">Aylık Aktiviten</Typography>
+                <Typography variant="caption" tone="primary">
+                  {isCurrentMonth ? 'Bu Ay' : 'Seçilen Ay'}
+                </Typography>
+              </View>
+              <View className="mb-md flex-row items-center justify-between">
+                <Pressable
+                  onPress={() => setSelectedMonthKey((key) => shiftActivityPeriod('monthly', key, -1, todayKey))}
+                  accessibilityRole="button"
+                  accessibilityLabel="Önceki ay"
+                  className="h-11 w-11 items-center justify-center rounded-full bg-surface"
+                >
+                  <Ionicons name="chevron-back" size={20} color={colors.text} />
+                </Pressable>
+                <Typography variant="label" className="flex-1 text-center">{monthLabel}</Typography>
+                <Pressable
+                  onPress={() => setSelectedMonthKey((key) => shiftActivityPeriod('monthly', key, 1, todayKey))}
+                  disabled={isCurrentMonth}
+                  accessibilityRole="button"
+                  accessibilityLabel="Sonraki ay"
+                  accessibilityState={{ disabled: isCurrentMonth }}
+                  className="h-11 w-11 items-center justify-center rounded-full bg-surface"
+                  style={{ opacity: isCurrentMonth ? 0.4 : 1 }}
+                >
+                  <Ionicons name="chevron-forward" size={20} color={colors.text} />
+                </Pressable>
+              </View>
+              <Card padding="md" variant="outlined">
+                {!userId ? (
+                  <Typography variant="bodySmall" tone="muted" className="py-lg text-center">
+                    Aylık aktiviteni görmek için giriş yapmalısın.
+                  </Typography>
+                ) : monthlyLogsQuery.isLoading ? (
+                  <View className="items-center py-xl">
+                    <ActivityIndicator color={activityColor} />
+                    <Typography variant="caption" tone="muted" className="mt-md">
+                      Aylık kayıtlar yükleniyor...
+                    </Typography>
+                  </View>
+                ) : monthlyLogsQuery.isError ? (
+                  <View className="items-center py-md">
+                    <Typography variant="bodySmall" tone="danger" className="text-center">
+                      Aylık kayıtlar yüklenemedi.
+                    </Typography>
+                    <Button label="Tekrar Dene" variant="outline" size="sm" className="mt-md"
+                      onPress={() => { void monthlyLogsQuery.refetch(); }} />
+                  </View>
+                ) : (
+                  <View>
+
+                    {/* First statistics row */}
+
+                    <View className="flex-row gap-sm">
+                      <View
+                        className="flex-1 items-center rounded-xl border border-border p-md"
+                        style={{
+                          backgroundColor: colors.surfaceMuted,
+                          minWidth: 0,
+                        }}
+                      >
+                        <Ionicons
+                          name="time-outline"
+                          size={26}
+                          color={activityColor}
+                        />
+
+                        <Typography
+                          variant="h2"
+                          className="mt-sm"
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          {formatMinutes(
+                            monthlySummary.totalDurationSeconds,
+                          )} dk
+                        </Typography>
+
+                        <Typography
+                          variant="caption"
+                          tone="muted"
+                          className="mt-xs text-center"
+                        >
+                          Toplam Egzersiz Süresi
+                        </Typography>
+                      </View>
+
+                      <View
+                        className="flex-1 items-center rounded-xl border border-border p-md"
+                        style={{
+                          backgroundColor: colors.surfaceMuted,
+                          minWidth: 0,
+                        }}
+                      >
+                        <Ionicons
+                          name="flame-outline"
+                          size={26}
+                          color={colors.accent}
+                        />
+
+                        <Typography
+                          variant="h2"
+                          className="mt-sm"
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          {monthlySummary.totalActivities === 0
+                            ? '0 kcal'
+                            : monthlySummary.activitiesWithCalories > 0
+                              ? `${Math.round(
+                                  monthlySummary.totalCaloriesBurned,
+                                ).toLocaleString('tr-TR')} kcal`
+                              : '—'}
+                        </Typography>
+
+                        <Typography
+                          variant="caption"
+                          tone="muted"
+                          className="mt-xs text-center"
+                        >
+                          Tahmini Yakılan Kalori
+                        </Typography>
+                      </View>
+                    </View>
+
+                    {/* Second statistics row */}
+
+                    <View className="mt-sm flex-row gap-sm">
+                      <View
+                        className="flex-1 items-center rounded-xl border border-border p-md"
+                        style={{
+                          backgroundColor: colors.surfaceMuted,
+                          minWidth: 0,
+                        }}
+                      >
+                        <Ionicons
+                          name="fitness-outline"
+                          size={26}
+                          color={activityColor}
+                        />
+
+                        <Typography
+                          variant="h2"
+                          className="mt-sm"
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          {monthlySummary.totalActivities}
+                        </Typography>
+
+                        <Typography
+                          variant="caption"
+                          tone="muted"
+                          className="mt-xs text-center"
+                        >
+                          Toplam Aktivite
+                        </Typography>
+                      </View>
+
+                      <View
+                        className="flex-1 items-center rounded-xl border border-border p-md"
+                        style={{
+                          backgroundColor: colors.surfaceMuted,
+                          minWidth: 0,
+                        }}
+                      >
+                        <Ionicons
+                          name="navigate-outline"
+                          size={26}
+                          color={activityColor}
+                        />
+
+                        <Typography
+                          variant="h2"
+                          className="mt-sm"
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          {monthlySummary.totalActivities === 0
+                            ? '0 km'
+                            : monthlySummary.activitiesWithDistance > 0
+                              ? `${monthlySummary.totalDistanceKm.toLocaleString(
+                                  'tr-TR',
+                                  {
+                                    maximumFractionDigits: 3,
+                                  },
+                                )} km`
+                              : '—'}
+                        </Typography>
+
+                        <Typography
+                          variant="caption"
+                          tone="muted"
+                          className="mt-xs text-center"
+                        >
+                          Kaydedilen Mesafe
+                        </Typography>
+                      </View>
+                    </View>
+
+                    {/* Third statistics row */}
+
+                    <View className="mt-sm flex-row gap-sm">
+                      <View
+                        className="flex-1 items-center rounded-xl border border-border p-md"
+                        style={{
+                          backgroundColor: colors.surfaceMuted,
+                          minWidth: 0,
+                        }}
+                      >
+                        <Ionicons
+                          name="calendar-outline"
+                          size={26}
+                          color={activityColor}
+                        />
+
+                        <Typography
+                          variant="h2"
+                          className="mt-sm"
+                        >
+                          {monthlySummary.activeDays}/{parseLocalDate(monthlyDateRange.endDate).getDate()}
+                        </Typography>
+
+                        <Typography
+                          variant="caption"
+                          tone="muted"
+                          className="mt-xs text-center"
+                        >
+                          Aktif Gün
+                        </Typography>
+                      </View>
+
+                      <View
+                        className="flex-1 items-center rounded-xl border border-border p-md"
+                        style={{
+                          backgroundColor: colors.surfaceMuted,
+                          minWidth: 0,
+                        }}
+                      >
+                        <Ionicons
+                          name="checkmark-circle-outline"
+                          size={26}
+                          color={colors.success}
+                        />
+
+                        <Typography
+                          variant="h2"
+                          className="mt-sm"
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          {monthlySummary.completedActivities}/
+                          {monthlySummary.totalActivities}
+                        </Typography>
+
+                        <Typography
+                          variant="caption"
+                          tone="muted"
+                          className="mt-xs text-center"
+                        >
+                          Tamamlanan Aktivite
+                        </Typography>
+                      </View>
+                    </View>
+
+                    {/* Missing calorie information */}
+
+                    {monthlySummary.activitiesWithoutCalories > 0 && (
+                      <View className="mt-md flex-row items-start gap-xs">
+                        <Ionicons
+                          name="information-circle-outline"
+                          size={17}
+                          color={colors.textMuted}
+                        />
+
+                        <Typography
+                          variant="caption"
+                          tone="muted"
+                          className="flex-1"
+                        >
+                          {monthlySummary.activitiesWithoutCalories}{' '}
+                          aktivite için kalori hesabı bulunmuyor.
+                          Bu kayıtlar kalori toplamına dahil edilmedi.
+                        </Typography>
+                      </View>
+                    )}
+
+                    {/* Partial activity information */}
+
+                    {monthlySummary.partialActivities > 0 && (
+                      <View className="mt-md flex-row items-start gap-xs">
+                        <Ionicons
+                          name="time-outline"
+                          size={17}
+                          color={colors.warning}
+                        />
+
+                        <Typography
+                          variant="caption"
+                          tone="muted"
+                          className="flex-1"
+                        >
+                          {monthlySummary.partialActivities}{' '}
+                          kısmi aktivite kaydı bulunuyor.
+                        </Typography>
+                      </View>
+                    )}
+
+                    {/* Monthly activity chart */}
+
+                    <View className="my-lg border-t border-border" />
+
+                    <Typography variant="label" className="mb-md">
+                      Aylık Egzersiz Dağılımı
+                    </Typography>
+
+                    <WeeklyActivityChart data={monthlyChartData} />
+
+                    <Typography
+                      variant="caption"
+                      tone="muted"
+                      className="mt-lg text-center"
+                    >
+                      {monthlySummary.totalActivities === 0
+                        ? 'Bu ay henüz aktivite kaydı bulunmuyor.'
+                        : 'Ayın gün aralıklarına göre egzersiz süreleri (dk).'}
+                    </Typography>
+
+                  </View>
+                )}
+              </Card>
+            </View>
+          </>
+        )}
 
         {/* Add activity action */}
 
@@ -969,106 +1771,15 @@ export default function ActivityTrackingScreen() {
           }
         />
 
-        {/* Weekly activity chart */}
+        {selectedPeriod === 'daily' && (
+          <>
+            {/* Activity history */}
 
-        <View className="mt-xl">
-          <View className="mb-md flex-row items-center justify-between">
-            <View className="flex-1 pr-sm">
-              <Typography variant="h2">
-                Haftalık Aktiviten
-              </Typography>
-
-              <Typography
-                variant="caption"
-                tone="muted"
-                className="mt-xs"
-              >
-                Günlük egzersiz sürelerin
-              </Typography>
-            </View>
-
-            <Typography
-              variant="caption"
-              tone="primary"
-            >
-              {isCurrentWeek
-                ? 'Bu Hafta'
-                : 'Seçilen Hafta'}
-            </Typography>
-          </View>
-
-          <Card padding="md" variant="outlined">
-            {!userId ? (
-              <Typography
-                variant="bodySmall"
-                tone="muted"
-                className="py-lg text-center"
-              >
-                Haftalık aktiviteni görmek için
-                giriş yapmalısın.
-              </Typography>
-            ) : weeklyLogsQuery.isLoading ? (
-              <View className="items-center py-xl">
-                <ActivityIndicator
-                  color={activityColor}
-                />
-
-                <Typography
-                  variant="caption"
-                  tone="muted"
-                  className="mt-md"
-                >
-                  Haftalık kayıtlar
-                  yükleniyor...
-                </Typography>
-              </View>
-            ) : weeklyLogsQuery.isError ? (
-              <View className="items-center py-md">
-                <Typography
-                  variant="bodySmall"
-                  tone="danger"
-                  className="text-center"
-                >
-                  Haftalık kayıtlar yüklenemedi.
-                </Typography>
-
-                <Button
-                  label="Tekrar Dene"
-                  variant="outline"
-                  size="sm"
-                  className="mt-md"
-                  onPress={() => {
-                    void weeklyLogsQuery.refetch();
-                  }}
-                />
-              </View>
-            ) : (
-              <>
-                <WeeklyActivityChart
-                  data={weeklyChartData}
-                />
-
-                <Typography
-                  variant="caption"
-                  tone="muted"
-                  className="mt-lg text-center"
-                >
-                  {weeklyChartData.every(
-                    (day) => day.minutes === 0,
-                  )
-                    ? 'Bu hafta henüz aktivite kaydı bulunmuyor.'
-                    : 'Haftanın günlük egzersiz süreleri (dk).'}
-                </Typography>
-              </>
-            )}
-          </Card>
-        </View>
-
-        {/* Activity history */}
-
-        <ActivityHistory
-          selectedDate={selectedDate}
-        />
+            <ActivityHistory
+              selectedDate={selectedDate}
+            />
+          </>
+        )}
       </ScrollView>
 
       {/* Add Activity Modal */}

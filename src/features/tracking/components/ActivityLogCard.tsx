@@ -6,10 +6,10 @@ import { Typography } from '@/components/ui/Typography';
 import { useTheme } from '@/providers/theme-provider';
 
 import {
-    ACTIVITY_INTENSITY_LABELS,
-    ACTIVITY_SOURCE_LABELS,
-    ACTIVITY_STATUS_LABELS,
-    getActivityIcon,
+  ACTIVITY_INTENSITY_LABELS,
+  ACTIVITY_SOURCE_LABELS,
+  ACTIVITY_STATUS_LABELS,
+  getActivityIcon,
 } from '../constants/activity';
 
 import type { ActivityLogWithType } from '../types/activity';
@@ -20,6 +20,7 @@ import type { ActivityLogWithType } from '../types/activity';
 
 type ActivityLogCardProps = {
   log: ActivityLogWithType;
+  onEdit: (log: ActivityLogWithType) => void;
   onEditNotes: (log: ActivityLogWithType) => void;
   onDelete: (log: ActivityLogWithType) => void;
   disabled?: boolean;
@@ -63,6 +64,7 @@ function formatDistance(distance: number): string {
 
 export function ActivityLogCard({
   log,
+  onEdit,
   onEditNotes,
   onDelete,
   disabled = false,
@@ -91,6 +93,7 @@ export function ActivityLogCard({
     ACTIVITY_STATUS_LABELS[log.status];
 
   const isPartial = log.status === 'partial';
+  const isManual = log.source === 'manual';
 
   // 2. Discipline colors
 
@@ -316,33 +319,43 @@ export function ActivityLogCard({
 
       <View className="mt-md flex-row items-center justify-between border-t border-border pt-sm">
         <Pressable
-          onPress={() => onEditNotes(log)}
-          disabled={disabled}
-          accessibilityRole="button"
-          accessibilityLabel={`${activityName} aktivite notunu düzenle`}
-          accessibilityState={{ disabled }}
-          className="min-h-11 flex-row items-center gap-xs rounded-lg px-sm"
-          style={({ pressed }) => ({
-            opacity: disabled
-              ? 0.5
-              : pressed
-                ? 0.7
-                : 1,
-          })}
-        >
-          <Ionicons
-            name="create-outline"
-            size={19}
-            color={colors.primary}
-          />
+  onPress={() => {
+    if (isManual) {
+      onEdit(log);
+    } else {
+      onEditNotes(log);
+    }
+  }}
+  disabled={disabled}
+  accessibilityRole="button"
+  accessibilityLabel={
+    isManual
+      ? `${activityName} aktivitesini düzenle`
+      : `${activityName} aktivite notunu düzenle`
+  }
+  accessibilityState={{ disabled }}
+  className="min-h-11 flex-row items-center gap-xs rounded-lg px-sm"
+  style={{
+    opacity: disabled ? 0.5 : 1,
+  }}
+>
+  <Ionicons
+    name="create-outline"
+    size={19}
+    color={colors.primary}
+  />
 
-          <Typography
-            variant="caption"
-            tone="primary"
-          >
-            {hasNotes ? 'Notu Düzenle' : 'Not Ekle'}
-          </Typography>
-        </Pressable>
+  <Typography
+    variant="caption"
+    tone="primary"
+  >
+    {isManual
+      ? 'Düzenle'
+      : hasNotes
+        ? 'Notu Düzenle'
+        : 'Not Ekle'}
+  </Typography>
+</Pressable>
 
         <Pressable
           onPress={() => onDelete(log)}

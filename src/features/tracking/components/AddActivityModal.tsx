@@ -1,15 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRef, useState } from 'react';
 import {
-    ActivityIndicator,
-    Alert,
-    KeyboardAvoidingView,
-    Modal,
-    Platform,
-    Pressable,
-    ScrollView,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -20,27 +20,28 @@ import { useAuth } from '@/providers/auth-provider';
 import { useTheme } from '@/providers/theme-provider';
 
 import {
-    ACTIVITY_DURATION_OPTIONS,
-    ACTIVITY_FORM_LIMITS,
-    ACTIVITY_INTENSITY_OPTIONS,
-    ACTIVITY_MESSAGES,
-    DEFAULT_ACTIVITY_DURATION_MINUTES,
-    DEFAULT_ACTIVITY_INTENSITY,
-    supportsActivityDistance,
+  ACTIVITY_DURATION_OPTIONS,
+  ACTIVITY_FORM_LIMITS,
+  ACTIVITY_INTENSITY_OPTIONS,
+  ACTIVITY_MESSAGES,
+  DEFAULT_ACTIVITY_DURATION_MINUTES,
+  DEFAULT_ACTIVITY_INTENSITY,
+  supportsActivityDistance,
 } from '../constants/activity';
 
 import {
-    useActivityTypesQuery,
-    useActivityWeightQuery,
-    useAddManualActivityMutation,
-    useUpdateActivityWeightMutation,
+  useActivityTypesQuery,
+  useActivityWeightQuery,
+  useAddManualActivityMutation,
+  useUpdateActivityWeightMutation,
+  useUpdateManualActivityMutation,
 } from '../queries/activity-queries';
 
-import type { ActivityIntensity } from '../types/activity';
+import type { ActivityIntensity, ActivityLogWithType, } from '../types/activity';
 
 import {
-    calculateActivityCalories,
-    isValidActivityWeight,
+  calculateActivityCalories,
+  isValidActivityWeight,
 } from '../utils/calorie-calculator';
 
 import { ActivityTypeSelector } from './ActivityTypeSelector';
@@ -52,6 +53,7 @@ import { ActivityTypeSelector } from './ActivityTypeSelector';
 type AddActivityModalProps = {
   visible: boolean;
   onClose: () => void;
+  editingActivity?: ActivityLogWithType | null;
 };
 
 const WEEKDAYS = [
@@ -152,20 +154,27 @@ function parseDecimal(value: string): number | null {
 export function AddActivityModal({
   visible,
   onClose,
+  editingActivity = null,
 }: AddActivityModalProps) {
   const { colors } = useTheme();
   const { user } = useAuth();
   const insets = useSafeAreaInsets();
 
   const userId = user?.id;
+  const isEditMode = editingActivity !== null;
 
   // 1. Queries and mutations
 
   const activityTypesQuery = useActivityTypesQuery(userId);
 
-  const activityWeightQuery = useActivityWeightQuery(userId);
+  const activityWeightQuery = useActivityWeightQuery(
+  isEditMode ? undefined : userId,
+);
 
   const addActivityMutation = useAddManualActivityMutation();
+
+  const updateActivityMutation =
+    useUpdateManualActivityMutation();
 
   const updateWeightMutation =
     useUpdateActivityWeightMutation();
@@ -225,6 +234,7 @@ export function AddActivityModal({
   const isSaving =
     isSubmitting ||
     addActivityMutation.isPending ||
+    updateActivityMutation.isPending ||
     updateWeightMutation.isPending;
 
   // 6. Derived activity data
@@ -253,8 +263,12 @@ export function AddActivityModal({
     ? supportsActivityDistance(mainActivity.slug)
     : false;
 
-  const profileWeight =
-    activityWeightQuery.data?.weight_kg ?? null;
+const profileWeight =
+  activityWeightQuery.data?.weight_kg ?? null;
+
+const effectiveWeight = isEditMode
+  ? editingActivity.weight_kg
+  : profileWeight;
 
   const todayKey = formatLocalDate(new Date());
 
@@ -272,6 +286,21 @@ export function AddActivityModal({
       ACTIVITY_FORM_LIMITS.minDurationMinutes &&
     durationMinutes <=
       ACTIVITY_FORM_LIMITS.maxDurationMinutes;
+
+  const originalDurationMinutes = editingActivity
+  ? Math.max(
+      1,
+      Math.round(
+        editingActivity.duration_seconds / 60,
+      ),
+    )
+  : null;
+
+const effectiveDurationSeconds =
+  editingActivity &&
+  durationMinutes === originalDurationMinutes
+    ? editingActivity.duration_seconds
+    : durationMinutes * 60;
 
   // 8. Distance validation
 
@@ -321,15 +350,30 @@ export function AddActivityModal({
 
   // 12. Live calorie calculation
 
-  const caloriePreview =
-    selectedActivity && isDurationValid
-      ? calculateActivityCalories({
+const shouldRecalculateCalories =
+  !editingActivity ||
+  editingActivity.activity_type_id !==
+    selectedActivity?.id ||
+  editingActivity.intensity !== intensity ||
+  editingActivity.duration_seconds !==
+    effectiveDurationSeconds;
+
+const caloriePreview =
+  selectedActivity && isDurationValid
+    ? editingActivity && !shouldRecalculateCalories
+      ? {
+          weightKg: editingActivity.weight_kg,
+          metValue: editingActivity.met_value,
+          caloriesBurned:
+            editingActivity.calories_burned,
+        }
+      : calculateActivityCalories({
           activityType: selectedActivity,
           intensity,
-          durationSeconds: durationMinutes * 60,
-          weightKg: profileWeight,
+          durationSeconds: effectiveDurationSeconds,
+          weightKg: effectiveWeight,
         })
-      : null;
+    : null;
 
   const calorieValue =
     caloriePreview?.caloriesBurned ?? null;
@@ -354,8 +398,13 @@ export function AddActivityModal({
       ACTIVITY_FORM_LIMITS.maxNotesLength &&
     !activityTypesQuery.isLoading &&
     !activityTypesQuery.isError &&
+    (
+  isEditMode ||
+  (
     !activityWeightQuery.isLoading &&
-    !activityWeightQuery.isError &&
+    !activityWeightQuery.isError
+  )
+) &&
     !isEditingWeight &&
     !isSaving;
 
@@ -382,6 +431,69 @@ export function AddActivityModal({
     setIsCalendarOpen(false);
     setCalendarMonth(new Date());
   }
+
+  function initializeForm() {
+  resetForm();
+
+  if (!editingActivity) {
+    return;
+  }
+
+  const activityType =
+    activityTypes.find(
+      (activity) =>
+        activity.id === editingActivity.activity_type_id,
+    ) ?? editingActivity.activity_type;
+
+  const parentActivityId =
+    activityType?.parent_id ?? null;
+
+  setSelectedActivityId(
+    parentActivityId ??
+      editingActivity.activity_type_id,
+  );
+
+  setSelectedSubtypeId(
+    parentActivityId
+      ? editingActivity.activity_type_id
+      : null,
+  );
+
+  setCustomName(
+    editingActivity.custom_name ?? '',
+  );
+
+  setPerformedOn(
+    editingActivity.performed_on,
+  );
+
+  setDurationInput(
+    String(
+      Math.max(
+        1,
+        Math.round(
+          editingActivity.duration_seconds / 60,
+        ),
+      ),
+    ),
+  );
+
+  setIntensity(
+    editingActivity.intensity,
+  );
+
+  setDistanceInput(
+    editingActivity.distance_km !== null
+      ? String(
+          editingActivity.distance_km,
+        ).replace('.', ',')
+      : '',
+  );
+
+  setNotes(
+    editingActivity.notes ?? '',
+  );
+}
 
   function handleClose() {
     if (isSaving || submittingRef.current) {
@@ -509,59 +621,102 @@ export function AddActivityModal({
   // =========================================================
 
   async function handleSaveActivity() {
-    if (
-      !userId ||
-      !selectedActivity ||
-      !isFormValid ||
-      submittingRef.current
-    ) {
-      return;
-    }
-
-    submittingRef.current = true;
-    setIsSubmitting(true);
-
-    try {
-      await addActivityMutation.mutateAsync({
-        userId,
-        activityTypeId: selectedActivity.id,
-
-        customName: isOtherActivity
-          ? customName.trim()
-          : null,
-
-        intensity,
-
-        durationSeconds: durationMinutes * 60,
-
-        performedOn,
-
-        distanceKm:
-          showDistanceField && !distanceIsEmpty
-            ? parsedDistance
-            : null,
-
-        notes: notes.trim() || null,
-      });
-
-      resetForm();
-      onClose();
-
-      Alert.alert(
-        'Aktivite kaydedildi',
-        ACTIVITY_MESSAGES.saveSuccess,
-      );
-    } catch {
-      Alert.alert(
-        'Kayıt başarısız',
-        'Aktiviten kaydedilemedi. Tekrar dene.',
-      );
-    } finally {
-      submittingRef.current = false;
-      setIsSubmitting(false);
-    }
+  if (
+    !userId ||
+    !selectedActivity ||
+    !isFormValid ||
+    submittingRef.current
+  ) {
+    return;
   }
 
+  // Prevent editing automatic activity records.
+
+  if (
+    editingActivity &&
+    editingActivity.source !== 'manual'
+  ) {
+    Alert.alert(
+      'İşlem yapılamadı',
+      'Otomatik aktivite kayıtları bu alandan düzenlenemez.',
+    );
+
+    return;
+  }
+
+  submittingRef.current = true;
+  setIsSubmitting(true);
+
+  try {
+    // Prepare shared activity input.
+
+    const activityInput = {
+      userId,
+
+      activityTypeId: selectedActivity.id,
+
+      customName: isOtherActivity
+        ? customName.trim()
+        : null,
+
+      intensity,
+
+      durationSeconds: effectiveDurationSeconds,
+
+      performedOn,
+
+      distanceKm:
+        showDistanceField && !distanceIsEmpty
+          ? parsedDistance
+          : null,
+
+      notes: notes.trim() || null,
+    };
+
+    // Update or create an activity.
+
+    if (editingActivity) {
+      await updateActivityMutation.mutateAsync({
+        ...activityInput,
+        logId: editingActivity.id,
+      });
+    } else {
+      await addActivityMutation.mutateAsync(
+        activityInput,
+      );
+    }
+
+    // Close and reset the form.
+
+    resetForm();
+    onClose();
+
+    // Display success feedback.
+
+    Alert.alert(
+      isEditMode
+        ? 'Aktivite güncellendi'
+        : 'Aktivite kaydedildi',
+
+      isEditMode
+        ? 'Aktivite bilgilerin başarıyla güncellendi.'
+        : ACTIVITY_MESSAGES.saveSuccess,
+    );
+  } catch {
+    Alert.alert(
+      isEditMode
+        ? 'Güncelleme başarısız'
+        : 'Kayıt başarısız',
+
+      isEditMode
+        ? 'Aktiviten güncellenemedi. Tekrar dene.'
+        : 'Aktiviten kaydedilemedi. Tekrar dene.',
+    );
+  } finally {
+    submittingRef.current = false;
+    setIsSubmitting(false);
+  }
+}
   // =========================================================
   // Calendar Data
   // =========================================================
@@ -589,7 +744,7 @@ export function AddActivityModal({
       animationType="slide"
       statusBarTranslucent
       onRequestClose={handleClose}
-      onShow={resetForm}
+      onShow={initializeForm}
     >
       <KeyboardAvoidingView
         behavior={
@@ -628,15 +783,20 @@ export function AddActivityModal({
           <View className="flex-row items-center justify-between px-lg pb-md pt-md">
             <View className="flex-1 pr-sm">
               <Typography variant="h2">
-                Aktivite Ekle
-              </Typography>
+  {isEditMode
+    ? 'Aktiviteyi Düzenle'
+    : 'Aktivite Ekle'}
+</Typography>
 
               <Typography
                 variant="caption"
                 tone="muted"
                 className="mt-xs"
               >
-                Bugünkü hareketini kaydet.
+                {isEditMode
+  ? 'Aktivite bilgilerini güncelle.'
+  : 'Bugünkü hareketini kaydet.'}
+
               </Typography>
             </View>
 
@@ -985,7 +1145,15 @@ export function AddActivityModal({
                 </Typography>
               </View>
 
-              <View className="mt-md flex-row flex-wrap justify-between gap-y-sm">
+              <View
+  className="mt-md"
+  style={{
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: '2%',
+    rowGap: 10,
+  }}
+>
                 {ACTIVITY_DURATION_OPTIONS.map(
                   (minutes) => {
                     const selected =
@@ -1006,30 +1174,41 @@ export function AddActivityModal({
                           selected,
                         }}
                         style={{
-                          width: '23.5%',
-                          minHeight: 44,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          borderRadius: 9999,
-                          borderWidth: 1,
-                          backgroundColor: selected
-                            ? colors.primarySoft
-                            : colors.surface,
-                          borderColor: selected
-                            ? colors.primary
-                            : colors.border,
-                        }}
+  width: '23.5%',
+  minHeight: 46,
+  paddingHorizontal: 4,
+  alignItems: 'center',
+  justifyContent: 'center',
+  borderRadius: 9999,
+  borderWidth: 1,
+  flexShrink: 0,
+  backgroundColor: selected
+    ? colors.primarySoft
+    : colors.surface,
+  borderColor: selected
+    ? colors.primary
+    : colors.border,
+  opacity: isSaving ? 0.5 : 1,
+}}
                       >
                         <Typography
-                          variant="bodySmall"
-                          style={{
-                            color: selected
-                              ? colors.primary
-                              : colors.text,
-                          }}
-                        >
-                          {minutes} dk
-                        </Typography>
+  variant="bodySmall"
+  numberOfLines={1}
+  adjustsFontSizeToFit
+  minimumFontScale={0.8}
+  style={{
+    width: '100%',
+    textAlign: 'center',
+    color: selected
+      ? colors.primary
+      : colors.text,
+    fontFamily: selected
+      ? 'Manrope_700Bold'
+      : 'Manrope_500Medium',
+  }}
+>
+  {`${minutes} dk`}
+</Typography>
                       </Pressable>
                     );
                   },
@@ -1256,27 +1435,34 @@ export function AddActivityModal({
 
                 <View className="flex-1">
                   <Typography variant="label">
-                    Vücut Ağırlığı
-                  </Typography>
+  {isEditMode
+    ? 'Kayıt Anındaki Vücut Ağırlığı'
+    : 'Vücut Ağırlığı'}
+</Typography>
 
                   <Typography
                     variant="bodySmall"
                     tone="muted"
                     className="mt-xs"
                   >
-                    {activityWeightQuery.isLoading
-                      ? 'Yükleniyor...'
-                      : activityWeightQuery.isError
-                        ? 'Bilgi alınamadı'
-                        : profileWeight === null
-                          ? 'Henüz eklenmedi'
-                          : `${profileWeight.toLocaleString('tr-TR')} kg`}
+                    {isEditMode
+  ? effectiveWeight === null
+    ? 'Kayıt sırasında ağırlık belirtilmemiş'
+    : `${effectiveWeight.toLocaleString('tr-TR')} kg`
+  : activityWeightQuery.isLoading
+    ? 'Yükleniyor...'
+    : activityWeightQuery.isError
+      ? 'Bilgi alınamadı'
+      : profileWeight === null
+        ? 'Henüz eklenmedi'
+        : `${profileWeight.toLocaleString('tr-TR')} kg`}
                   </Typography>
                 </View>
 
-                {!isEditingWeight &&
-                  !activityWeightQuery.isLoading &&
-                  !activityWeightQuery.isError && (
+                {!isEditMode &&
+  !isEditingWeight &&
+  !activityWeightQuery.isLoading &&
+  !activityWeightQuery.isError && (
                     <Pressable
                       onPress={handleEditWeight}
                       disabled={isSaving}
@@ -1302,7 +1488,7 @@ export function AddActivityModal({
                   )}
               </View>
 
-              {activityWeightQuery.isError && (
+              {!isEditMode && activityWeightQuery.isError && (
                 <Button
                   label="Tekrar Dene"
                   variant="outline"
@@ -1315,7 +1501,7 @@ export function AddActivityModal({
                 />
               )}
 
-              {isEditingWeight && (
+              {!isEditMode && isEditingWeight && (
                 <View className="mt-md">
                   <View className="min-h-12 flex-row items-center rounded-xl border bg-background px-md">
                     <TextInput
@@ -1388,18 +1574,39 @@ export function AddActivityModal({
                 </View>
               )}
 
-              {profileWeight === null &&
-                !isEditingWeight &&
-                !activityWeightQuery.isLoading &&
-                !activityWeightQuery.isError && (
-                  <Typography
-                    variant="caption"
-                    tone="muted"
-                    className="mt-md"
-                  >
-                    {ACTIVITY_MESSAGES.missingWeight}
-                  </Typography>
-                )}
+              {!isEditMode &&
+  profileWeight === null &&
+  !isEditingWeight &&
+  !activityWeightQuery.isLoading &&
+  !activityWeightQuery.isError && (
+    <Typography
+      variant="caption"
+      tone="muted"
+      className="mt-md"
+    >
+      {ACTIVITY_MESSAGES.missingWeight}
+    </Typography>
+  )}
+
+{isEditMode && (
+  <View className="mt-md flex-row items-start gap-xs">
+    <Ionicons
+      name="lock-closed-outline"
+      size={16}
+      color={colors.textMuted}
+    />
+
+    <Typography
+      variant="caption"
+      tone="muted"
+      className="flex-1"
+    >
+      Aktivitenin kayıt anındaki ağırlık bilgisi
+      korunur. Profil ağırlığındaki değişiklikler
+      bu kaydı etkilemez.
+    </Typography>
+  </View>
+)}
             </Card>
 
             {/* Calorie preview */}
@@ -1449,18 +1656,22 @@ export function AddActivityModal({
                 className="mt-md"
               >
                 {!selectedActivity
-                  ? 'Kalori tahmini için aktivite türünü seç.'
-                  : !isDurationValid
-                    ? 'Geçerli bir süre gir.'
-                    : caloriePreview?.metValue === null
-                      ? ACTIVITY_MESSAGES.missingMet
-                      : activityWeightQuery.isLoading
-                        ? 'Kilo bilgisi yükleniyor...'
-                        : activityWeightQuery.isError
-                          ? 'Kilo bilgisi alınamadı.'
-                          : profileWeight === null
-                            ? ACTIVITY_MESSAGES.missingWeight
-                            : ACTIVITY_MESSAGES.calorieDisclaimer}
+  ? 'Kalori tahmini için aktivite türünü seç.'
+  : !isDurationValid
+    ? 'Geçerli bir süre gir.'
+    : caloriePreview?.metValue === null
+      ? ACTIVITY_MESSAGES.missingMet
+      : isEditMode
+        ? !shouldRecalculateCalories
+          ? 'Aktivitenin mevcut kalori bilgisi korunur.'
+          : 'Kalori tahmini kayıt anındaki ağırlık bilgisine göre yeniden hesaplanır.'
+        : activityWeightQuery.isLoading
+          ? 'Kilo bilgisi yükleniyor...'
+          : activityWeightQuery.isError
+            ? 'Kilo bilgisi alınamadı.'
+            : profileWeight === null
+              ? ACTIVITY_MESSAGES.missingWeight
+              : ACTIVITY_MESSAGES.calorieDisclaimer}
               </Typography>
             </View>
 
@@ -1518,18 +1729,23 @@ export function AddActivityModal({
 
           <View className="gap-sm border-t border-border bg-background px-md pt-md">
             <Button
-              label="Aktiviteyi Kaydet"
-              fullWidth
-              size="lg"
-              loading={
-                isSubmitting ||
-                addActivityMutation.isPending
-              }
-              disabled={!isFormValid}
-              onPress={() => {
-                void handleSaveActivity();
-              }}
-            />
+  label={
+    isEditMode
+      ? 'Değişiklikleri Kaydet'
+      : 'Aktiviteyi Kaydet'
+  }
+  fullWidth
+  size="lg"
+  loading={
+    isSubmitting ||
+    addActivityMutation.isPending ||
+    updateActivityMutation.isPending
+  }
+  disabled={!isFormValid}
+  onPress={() => {
+    void handleSaveActivity();
+  }}
+/>
 
             <Button
               label="Vazgeç"

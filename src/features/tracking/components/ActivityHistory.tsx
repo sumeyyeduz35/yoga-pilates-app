@@ -1,15 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRef, useState } from 'react';
 import {
-    ActivityIndicator,
-    Alert,
-    KeyboardAvoidingView,
-    Modal,
-    Platform,
-    Pressable,
-    ScrollView,
-    TextInput,
-    View,
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -20,19 +20,20 @@ import { useAuth } from '@/providers/auth-provider';
 import { useTheme } from '@/providers/theme-provider';
 
 import {
-    ACTIVITY_FORM_LIMITS,
-    ACTIVITY_MESSAGES,
+  ACTIVITY_FORM_LIMITS,
+  ACTIVITY_MESSAGES,
 } from '../constants/activity';
 
 import {
-    useActivityLogsQuery,
-    useDeleteActivityLogMutation,
-    useUpdateActivityNotesMutation,
+  useActivityLogsQuery,
+  useDeleteActivityLogMutation,
+  useUpdateActivityNotesMutation,
 } from '../queries/activity-queries';
 
 import type { ActivityLogWithType } from '../types/activity';
 
 import { ActivityLogCard } from './ActivityLogCard';
+import { AddActivityModal } from './AddActivityModal';
 
 // =========================================================
 // Activity History
@@ -76,6 +77,9 @@ export function ActivityHistory({
   const [editingLog, setEditingLog] =
     useState<ActivityLogWithType | null>(null);
 
+  const [editingActivity, setEditingActivity] =
+    useState<ActivityLogWithType | null>(null);
+
   const [notesInput, setNotesInput] = useState('');
 
   const [isProcessing, setIsProcessing] =
@@ -99,7 +103,31 @@ export function ActivityHistory({
       'Aktivite'
     );
   }
+// =========================================================
+// Manual Activity Editing
+// =========================================================
 
+function handleOpenActivityEdit(
+  log: ActivityLogWithType,
+) {
+  if (
+    !userId ||
+    isBusy ||
+    processingRef.current ||
+    log.user_id !== userId ||
+    log.source !== 'manual' ||
+    editingLog !== null ||
+    editingActivity !== null
+  ) {
+    return;
+  }
+
+  setEditingActivity(log);
+}
+
+function handleCloseActivityEdit() {
+  setEditingActivity(null);
+}
   // =========================================================
   // Notes Editing
   // =========================================================
@@ -388,16 +416,32 @@ export function ActivityHistory({
           </Typography>
 
           {activityLogs.map((log) => (
-            <ActivityLogCard
-              key={log.id}
-              log={log}
-              onEditNotes={handleOpenNotes}
-              onDelete={handleDeleteActivity}
-              disabled={isBusy}
-            />
-          ))}
+  <ActivityLogCard
+    key={log.id}
+    log={log}
+    onEdit={handleOpenActivityEdit}
+    onEditNotes={handleOpenNotes}
+    onDelete={handleDeleteActivity}
+    disabled={
+      isBusy ||
+      editingActivity !== null ||
+      editingLog !== null
+    }
+  />
+))}
         </View>
       )}
+
+      {/* Edit manual activity modal */}
+
+{editingActivity !== null && (
+  <AddActivityModal
+    key={editingActivity.id}
+    visible={true}
+    editingActivity={editingActivity}
+    onClose={handleCloseActivityEdit}
+  />
+)}
 
       {/* Edit activity notes modal */}
 
