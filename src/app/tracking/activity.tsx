@@ -14,15 +14,14 @@ import { Card } from '@/components/ui/Card';
 import { Typography } from '@/components/ui/Typography';
 
 import { ActivityPeriodSelector } from '@/features/tracking/components/ActivityPeriodSelector';
-import type { ActivityStatisticsPeriod } from '@/features/tracking/types/activity-statistics';
+import type { ActivityStatisticsMetric, ActivityStatisticsPeriod } from '@/features/tracking/types/activity-statistics';
 
 import { ActivityHistory } from '@/features/tracking/components/ActivityHistory';
 import { AddActivityModal } from '@/features/tracking/components/AddActivityModal';
 
 import {
-  WeeklyActivityChart,
-  type ActivityChartItem,
-} from '@/features/tracking/components/WeeklyActivityChart';
+  ActivityStatisticsChart,
+} from '@/features/tracking/components/ActivityStatisticsChart';
 
 import {
   DEFAULT_DAILY_ACTIVITY_GOAL_MINUTES,
@@ -36,7 +35,9 @@ import { useAuth } from '@/providers/auth-provider';
 import { useTheme } from '@/providers/theme-provider';
 
 import {
+  buildDailyChartData,
   buildMonthlyChartData,
+  buildWeeklyChartData,
   calculateActivitySummary,
 } from '@/features/tracking/utils/activity-statistics';
 
@@ -180,6 +181,9 @@ export default function ActivityTrackingScreen() {
   const [selectedPeriod, setSelectedPeriod] =
     useState<ActivityStatisticsPeriod>('daily');
 
+  const [selectedMetric, setSelectedMetric] =
+    useState<ActivityStatisticsMetric>('duration');
+
   const [selectedDate, setSelectedDate] = useState(
     () => formatLocalDate(new Date()),
   );
@@ -273,18 +277,14 @@ export default function ActivityTrackingScreen() {
   // Monthly Chart Data
   // =======================================================
 
-  const monthlyChartData = useMemo<ActivityChartItem[]>(
-    () =>
-      buildMonthlyChartData(
-        monthlyLogsQuery.data ?? [],
-        selectedMonthKey,
-      ).map((item) => ({
-        date: item.startDate,
-        label: item.label,
-        minutes: item.durationMinutes,
-      })),
-    [monthlyLogsQuery.data, selectedMonthKey],
-  );
+  const monthlyChartData = useMemo(
+  () =>
+    buildMonthlyChartData(
+      monthlyLogsQuery.data ?? [],
+      selectedMonthKey,
+    ),
+  [monthlyLogsQuery.data, selectedMonthKey],
+);
 
   const dailyLogs = useMemo(
   () => dailyLogsQuery.data ?? [],
@@ -301,6 +301,19 @@ export default function ActivityTrackingScreen() {
   const dailySummary = useMemo(
   () => calculateActivitySummary(dailyLogs),
   [dailyLogs],
+);
+
+// =======================================================
+// Daily Chart Data
+// =======================================================
+
+const dailyChartData = useMemo(
+  () =>
+    buildDailyChartData(
+      dailyLogs,
+      selectedDate,
+    ),
+  [dailyLogs, selectedDate],
 );
 
 const totalDurationSeconds =
@@ -354,30 +367,14 @@ const weeklySummary = useMemo(
   // Weekly Chart Data
   // =======================================================
 
-  const weeklyChartData = useMemo<
-    ActivityChartItem[]
-  >(() => {
-    const logs = weeklyLogsQuery.data ?? [];
-
-    return weekDays.map((day) => {
-      const totalSeconds = logs
-        .filter(
-          (log) =>
-            log.performed_on === day.dateKey,
-        )
-        .reduce(
-          (total, log) =>
-            total + log.duration_seconds,
-          0,
-        );
-
-      return {
-        date: day.dateKey,
-        label: day.label,
-        minutes: totalSeconds / 60,
-      };
-    });
-  }, [weekDays, weeklyLogsQuery.data]);
+ const weeklyChartData = useMemo(
+  () =>
+    buildWeeklyChartData(
+      weeklyLogsQuery.data ?? [],
+      weekStartKey,
+    ),
+  [weeklyLogsQuery.data, weekStartKey],
+);
 
   // =======================================================
   // Calendar Handlers
@@ -1040,6 +1037,18 @@ const weeklySummary = useMemo(
           </>
         )}
 
+        {/* Daily activity chart */}
+        {selectedPeriod === 'daily' && isDailyDataAvailable && (
+          <Card padding="md" variant="outlined" className="mb-lg">
+            <ActivityStatisticsChart
+              data={dailyChartData}
+              period="daily"
+              metric={selectedMetric}
+              onMetricChange={setSelectedMetric}
+            />
+          </Card>
+        )}
+
         {selectedPeriod === 'weekly' && (
           <>
             {/* Weekly activity chart */}
@@ -1056,7 +1065,7 @@ const weeklySummary = useMemo(
                     tone="muted"
                     className="mt-xs"
                   >
-                    Günlük egzersiz sürelerin
+                    Haftalık aktivite istatistiklerin
                   </Typography>
                 </View>
 
@@ -1387,27 +1396,12 @@ const weeklySummary = useMemo(
 
     <View className="mb-lg border-t border-border" />
 
-    <Typography
-      variant="label"
-      className="mb-md"
-    >
-      Haftalık Egzersiz Süresi
-    </Typography>
-                    <WeeklyActivityChart
+                    <ActivityStatisticsChart
                       data={weeklyChartData}
+                      period="weekly"
+                      metric={selectedMetric}
+                      onMetricChange={setSelectedMetric}
                     />
-
-                    <Typography
-                      variant="caption"
-                      tone="muted"
-                      className="mt-lg text-center"
-                    >
-                      {weeklyChartData.every(
-                        (day) => day.minutes === 0,
-                      )
-                        ? 'Bu hafta henüz aktivite kaydı bulunmuyor.'
-                        : 'Haftanın günlük egzersiz süreleri (dk).'}
-                    </Typography>
                   </>
                 )}
               </Card>
@@ -1736,21 +1730,12 @@ const weeklySummary = useMemo(
 
                     <View className="my-lg border-t border-border" />
 
-                    <Typography variant="label" className="mb-md">
-                      Aylık Egzersiz Dağılımı
-                    </Typography>
-
-                    <WeeklyActivityChart data={monthlyChartData} />
-
-                    <Typography
-                      variant="caption"
-                      tone="muted"
-                      className="mt-lg text-center"
-                    >
-                      {monthlySummary.totalActivities === 0
-                        ? 'Bu ay henüz aktivite kaydı bulunmuyor.'
-                        : 'Ayın gün aralıklarına göre egzersiz süreleri (dk).'}
-                    </Typography>
+                    <ActivityStatisticsChart
+                      data={monthlyChartData}
+                      period="monthly"
+                      metric={selectedMetric}
+                      onMetricChange={setSelectedMetric}
+                    />
 
                   </View>
                 )}
