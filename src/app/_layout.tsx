@@ -85,6 +85,15 @@ function AppNavigator() {
   }}
 />
 
+<Stack.Screen
+  name="tracking/activity"
+  options={{
+    title: 'Aktivite Takibi',
+    headerBackTitle: 'Geri',
+    headerShown: true,
+  }}
+/>
+
         <Stack.Screen
           name="program/[slug]"
           options={{
