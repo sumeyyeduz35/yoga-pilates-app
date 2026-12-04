@@ -16,6 +16,7 @@ import { Typography } from '@/components/ui/Typography';
 import { ActivityPeriodSelector } from '@/features/tracking/components/ActivityPeriodSelector';
 import type { ActivityStatisticsMetric, ActivityStatisticsPeriod } from '@/features/tracking/types/activity-statistics';
 
+import { ActivityGoalCard } from '@/features/tracking/components/ActivityGoalCard';
 import { ActivityHistory } from '@/features/tracking/components/ActivityHistory';
 import { AddActivityModal } from '@/features/tracking/components/AddActivityModal';
 
@@ -23,9 +24,8 @@ import {
   ActivityStatisticsChart,
 } from '@/features/tracking/components/ActivityStatisticsChart';
 
-import {
-  DEFAULT_DAILY_ACTIVITY_GOAL_MINUTES,
-} from '@/features/tracking/constants/activity';
+import { useActivityGoalQuery } from '@/features/tracking/queries/activity-goal-queries';
+import { calculateActivityGoalProgress, resolveActivityGoalMinutes } from '@/features/tracking/utils/activity-goal';
 
 import {
   useActivityLogsQuery,
@@ -171,8 +171,10 @@ export default function ActivityTrackingScreen() {
 
   const activityColor = colors.primary;
 
-  const dailyGoalMinutes =
-    DEFAULT_DAILY_ACTIVITY_GOAL_MINUTES;
+  const goalQuery = useActivityGoalQuery(userId);
+  const dailyGoalMinutes = resolveActivityGoalMinutes(
+    goalQuery.data?.daily_goal_minutes,
+  );
 
   // =======================================================
   // Screen States
@@ -319,9 +321,6 @@ const dailyChartData = useMemo(
 const totalDurationSeconds =
   dailySummary.totalDurationSeconds;
 
-const totalMinutes =
-  totalDurationSeconds / 60;
-
 const totalCalories =
   dailySummary.totalCaloriesBurned;
 
@@ -340,17 +339,15 @@ const completedActivities =
 const partialActivities =
   dailySummary.partialActivities;
 
+  const goalProgress = calculateActivityGoalProgress(
+    totalDurationSeconds,
+    dailyGoalMinutes,
+  );
   const progress = Math.min(
-    Math.max(
-      totalMinutes / dailyGoalMinutes,
-      0,
-    ),
+    goalProgress.completedSeconds / goalProgress.goalSeconds,
     1,
   );
-
-  const progressPercent = Math.round(
-    (totalMinutes / dailyGoalMinutes) * 100,
-  );
+  const progressPercent = goalProgress.percentage;
 // =======================================================
 // Weekly Activity Statistics
 // =======================================================
@@ -441,6 +438,7 @@ const weeklySummary = useMemo(
         className="flex-1 bg-background"
         contentContainerClassName="px-md pb-2xl pt-lg"
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
         {/* Screen introduction */}
 
@@ -694,6 +692,8 @@ const weeklySummary = useMemo(
 
         {selectedPeriod === 'daily' && (
           <>
+            <ActivityGoalCard key={userId ?? 'guest'} />
+
             {/* Daily activity progress */}
 
             <Card
@@ -733,7 +733,7 @@ const weeklySummary = useMemo(
                     yapmalısın.
                   </Typography>
                 </View>
-              ) : dailyLogsQuery.isLoading ? (
+              ) : dailyLogsQuery.isLoading || goalQuery.isPending ? (
                 <View className="items-center py-xl">
                   <ActivityIndicator
                     size="small"
@@ -745,17 +745,17 @@ const weeklySummary = useMemo(
                     tone="muted"
                     className="mt-md"
                   >
-                    Aktivite verileri yükleniyor...
+                    Aktivite ve hedef verileri yükleniyor...
                   </Typography>
                 </View>
-              ) : dailyLogsQuery.isError ? (
+              ) : dailyLogsQuery.isError || goalQuery.isError ? (
                 <View className="items-center py-lg">
                   <Typography
                     variant="bodySmall"
                     tone="danger"
                     className="text-center"
                   >
-                    Aktivite verileri yüklenemedi.
+                    Aktivite veya hedef verileri yüklenemedi.
                   </Typography>
 
                   <Button
@@ -765,6 +765,7 @@ const weeklySummary = useMemo(
                     className="mt-md"
                     onPress={() => {
                       void dailyLogsQuery.refetch();
+                      void goalQuery.refetch();
                     }}
                   />
                 </View>
@@ -869,8 +870,14 @@ const weeklySummary = useMemo(
                     </View>
                   </View>
 
-                  {totalMinutes >=
-                    dailyGoalMinutes && (
+                  {!goalProgress.isCompleted && (
+                    <Typography variant="caption" tone="muted" className="mt-md text-center">
+                      Hedefe kalan: {Math.floor(goalProgress.remainingSeconds / 60)} dk{' '}
+                      {goalProgress.remainingSeconds % 60} sn
+                    </Typography>
+                  )}
+
+                  {goalProgress.isCompleted && (
                     <View className="mt-md flex-row items-center gap-xs">
                       <Ionicons
                         name="checkmark-circle"

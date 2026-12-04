@@ -6,6 +6,7 @@ import {
 import { Card } from '@/components/ui/Card';
 import { Typography } from '@/components/ui/Typography';
 import { AchievementBadge } from '@/features/tracking/components/AchievementBadge';
+import { ActivityGoalCard } from '@/features/tracking/components/ActivityGoalCard';
 import {
   WeeklyActivityChart,
   type ActivityChartItem,
@@ -14,10 +15,21 @@ import {
   ACHIEVEMENTS,
   TOTAL_ACHIEVEMENTS,
 } from '@/features/tracking/constants/achievements';
+import { useActivityGoalQuery } from '@/features/tracking/queries/activity-goal-queries';
+import { useActivityLogsQuery } from '@/features/tracking/queries/activity-queries';
 import {
   useWaterGoalQuery,
   useWaterLogsQuery,
 } from '@/features/tracking/queries/water-queries';
+import type { ActivityLogWithType } from '@/features/tracking/types/activity';
+import { getActivityDateRange } from '@/features/tracking/utils/activity-date-utils';
+import { calculateActivityGoalProgress, resolveActivityGoalMinutes } from '@/features/tracking/utils/activity-goal';
+import {
+  buildMonthlyChartData,
+  buildWeeklyChartData,
+  calculateActivitySummary,
+  filterActivitiesByDateRange,
+} from '@/features/tracking/utils/activity-statistics';
 import { useAuth } from '@/providers/auth-provider';
 import { useTheme } from '@/providers/theme-provider';
 import { Ionicons } from '@expo/vector-icons';
@@ -85,52 +97,64 @@ function getMonday(date: Date): Date {
   return monday;
 }
 
+function getPeriodAnchor(today: Date, period: ActivityPeriod): string {
+  const date = new Date(today);
+  if (period === 'lastWeek') date.setDate(date.getDate() - 7);
+  return formatLocalDate(date);
+}
+
+function getChartRange(today: Date, period: ActivityPeriod) {
+  const todayKey = formatLocalDate(today);
+  const anchor = getPeriodAnchor(today, period);
+  if (period === 'threeMonths') {
+    return {
+      startDate: formatLocalDate(new Date(today.getFullYear(), today.getMonth() - 2, 1)),
+      endDate: todayKey,
+    };
+  }
+  const range = getActivityDateRange(period === 'month' ? 'monthly' : 'weekly', anchor);
+  return { ...range, endDate: range.endDate > todayKey ? todayKey : range.endDate };
+}
+
 function getActivityChartData(
   today: Date,
   period: ActivityPeriod,
+  logs: readonly ActivityLogWithType[],
 ): ActivityChartItem[] {
+  const anchor = getPeriodAnchor(today, period);
   if (period === 'week' || period === 'lastWeek') {
-    const monday = getMonday(today);
-    if (period === 'lastWeek') {
-      monday.setDate(monday.getDate() - 7);
-    }
-
-    return WEEKDAYS.map((label, index) => {
-      const date = new Date(monday);
-      date.setDate(monday.getDate() + index);
-      return { date: formatLocalDate(date), label, minutes: 0 };
-    });
+    return buildWeeklyChartData(logs, anchor).map((item) => ({
+      date: item.startDate,
+      label: item.label,
+      minutes: item.durationMinutes,
+    }));
   }
-
   if (period === 'month') {
-    // Haftalar takvimde Pazartesi-Pazar düzeninde gruplanır.
-    const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-    const monthEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-    const firstMonday = getMonday(monthStart);
-    const weeks: ActivityChartItem[] = [];
-
-    for (let start = new Date(firstMonday); start <= monthEnd; start.setDate(start.getDate() + 7)) {
-      const weekNumber = weeks.length + 1;
-      weeks.push({
-        date: formatLocalDate(start),
-        label: `${weekNumber}. Hafta`,
-        minutes: 0,
-      });
-    }
-    return weeks;
+    return buildMonthlyChartData(logs, anchor).map((item, index) => ({
+      date: item.startDate,
+      label: `${index + 1}. Hafta`,
+      minutes: item.durationMinutes,
+    }));
   }
-
-  // İçinde bulunulan ay ve ondan önceki iki ay.
   return [2, 1, 0].map((monthsAgo) => {
     const date = new Date(today.getFullYear(), today.getMonth() - monthsAgo, 1);
+    const range = getActivityDateRange('monthly', formatLocalDate(date));
+    const summary = calculateActivitySummary(filterActivitiesByDateRange(logs, range));
     return {
-      date: formatLocalDate(date),
+      date: range.startDate,
       label: MONTHS[date.getMonth()],
-      minutes: 0,
+      minutes: summary.totalDurationMinutes,
     };
   });
 }
 
+function formatActivityDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  if (seconds === 0) return '0 dk';
+  if (minutes === 0) return `${remainder} sn`;
+  return remainder ? `${minutes} dk ${remainder} sn` : `${minutes} dk`;
+}
 
 const ACTIVITY_PERIODS: { value: ActivityPeriod; label: string }[] = [
   { value: 'week', label: 'Bu Hafta' },
@@ -159,7 +183,7 @@ const progressItems: ProgressItem[] = [
   },
   {
     title: 'Egzersiz',
-    value: '0 / 40 dk',
+    value: '—',
     progress: 0,
     icon: 'fitness-outline',
     color: '#91B19A',
@@ -194,7 +218,7 @@ const quickActions: QuickAction[] = [
     color: '#4F6F64',
   },
   {
-    title: 'Diğer Kayıtlar',
+    title: 'İyi Oluş',
     icon: 'add-circle-outline',
     color: '#6E7772',
   },
@@ -204,70 +228,72 @@ export default function TrackingScreen() {
   const { colors, mode } = useTheme();
   const isDark = mode === 'dark';
 
-    const { user } = useAuth();
+  const { user } = useAuth();
   const userId = user?.id;
-
   const todayKey = formatLocalDate(new Date());
-
-  const waterLogsQuery = useWaterLogsQuery(
-    userId,
-    todayKey,
-    todayKey,
-  );
-
-  const waterGoalQuery = useWaterGoalQuery(userId);
-
-  const dailyWater = (waterLogsQuery.data ?? []).reduce(
-    (total, log) => total + log.amount_ml,
-    0,
-  );
-
-  const dailyWaterGoal =
-    waterGoalQuery.data?.daily_goal_ml ?? 2000;
-
-  const waterProgress = Math.round(
-    (dailyWater / dailyWaterGoal) * 100,
-  );
-
-  const [activityPeriod, setActivityPeriod] =
-    useState<ActivityPeriod>('week');
+  const today = useMemo(() => {
+    const [year, month, day] = todayKey.split('-').map(Number);
+    return new Date(year, month - 1, day);
+  }, [todayKey]);
+  const [requestedDate, setRequestedDate] = useState<string | null>(null);
+  const [activityPeriod, setActivityPeriod] = useState<ActivityPeriod>('week');
   const [isPeriodMenuOpen, setIsPeriodMenuOpen] = useState(false);
+  const weekStartKey = formatLocalDate(getMonday(today));
+  const selectedDate = requestedDate && requestedDate >= weekStartKey && requestedDate <= todayKey
+    ? requestedDate : todayKey;
 
-  const selectedPeriodLabel =
-    ACTIVITY_PERIODS.find((period) => period.value === activityPeriod)?.label ??
-    'Bu Hafta';
+  const waterLogsQuery = useWaterLogsQuery(userId, selectedDate, selectedDate);
+  const waterGoalQuery = useWaterGoalQuery(userId);
+  const activityGoalQuery = useActivityGoalQuery(userId);
+  const dailyActivityQuery = useActivityLogsQuery(userId, selectedDate, selectedDate);
+  const chartRange = getChartRange(today, activityPeriod);
+  const chartQuery = useActivityLogsQuery(userId, chartRange.startDate, chartRange.endDate);
 
-  const today = useMemo(() => new Date(), []);
+  const dailyWater = (waterLogsQuery.data ?? []).reduce((total, log) => total + log.amount_ml, 0);
+  const dailyWaterGoal = waterGoalQuery.data?.daily_goal_ml ?? 2000;
+  const waterProgress = dailyWaterGoal > 0 ? Math.round(dailyWater / dailyWaterGoal * 100) : 0;
+  const dailyActivity = calculateActivitySummary(dailyActivityQuery.data ?? []);
+  const dailyActivityGoal = resolveActivityGoalMinutes(activityGoalQuery.data?.daily_goal_minutes);
+  const activityProgress = calculateActivityGoalProgress(dailyActivity.totalDurationSeconds, dailyActivityGoal).percentage;
+  const waterUnavailable = !userId || waterLogsQuery.isPending || waterGoalQuery.isPending || waterLogsQuery.isError || waterGoalQuery.isError;
+  const activityUnavailable = !userId || dailyActivityQuery.isPending || dailyActivityQuery.isError || activityGoalQuery.isPending || activityGoalQuery.isError;
+  const chartUnavailable = !userId || chartQuery.isPending || chartQuery.isError;
 
-  // Haftanın Pazartesi gününü bul.
+  function getProgressValue(item: ProgressItem): string {
+    if (item.title === 'Su') {
+      if (!userId || waterLogsQuery.isError || waterGoalQuery.isError) return 'Veri alınamadı';
+      if (waterLogsQuery.isPending || waterGoalQuery.isPending) return 'Yükleniyor...';
+      return `${dailyWater.toLocaleString('tr-TR')} / ${dailyWaterGoal.toLocaleString('tr-TR')} ml`;
+    }
+    if (item.title === 'Egzersiz') {
+      if (!userId || dailyActivityQuery.isError || activityGoalQuery.isError) return 'Veri alınamadı';
+      if (dailyActivityQuery.isPending || activityGoalQuery.isPending) return 'Yükleniyor...';
+      return `${formatActivityDuration(dailyActivity.totalDurationSeconds)} / ${dailyActivityGoal} dk`;
+    }
+    return item.value;
+  }
+
+  function getProgressPercent(item: ProgressItem): number | null {
+    if (item.title === 'Su') return waterUnavailable ? null : waterProgress;
+    if (item.title === 'Egzersiz') return activityUnavailable ? null : activityProgress;
+    return item.progress;
+  }
+
+  const selectedPeriodLabel = ACTIVITY_PERIODS.find((period) => period.value === activityPeriod)?.label ?? 'Bu Hafta';
   const weekDays = useMemo(() => {
-    const monday = new Date(today);
-
-    monday.setDate(
-      today.getDate() - ((today.getDay() + 6) % 7),
-    );
-
+    const monday = getMonday(today);
     return Array.from({ length: 7 }, (_, index) => {
       const date = new Date(monday);
-
       date.setDate(monday.getDate() + index);
-
-      return {
-        label: WEEKDAYS[index],
-        day: date.getDate(),
-        isToday:
-          date.toDateString() === today.toDateString(),
-        dateKey: formatLocalDate(date),
-      };
+      return { label: WEEKDAYS[index], day: date.getDate(), dateKey: formatLocalDate(date) };
     });
   }, [today]);
 
-  // Seçilen dönem için gün/hafta/ay etiketleri oluşturulur.
-  // Supabase bağlı olmadığı için egzersiz süreleri şimdilik sıfırdır.
   const activityChartData = useMemo(
-    () => getActivityChartData(today, activityPeriod),
-    [today, activityPeriod],
+    () => getActivityChartData(today, activityPeriod, chartQuery.data ?? []),
+    [today, activityPeriod, chartQuery.data],
   );
+  const chartSummary = calculateActivitySummary(chartQuery.data ?? []);
 
   const activityTitle =
     activityPeriod === 'month'
@@ -283,6 +309,7 @@ export default function TrackingScreen() {
       className="flex-1 bg-background"
       contentContainerClassName="px-md pb-2xl pt-md"
       showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
     >
       {/* Header */}
       <View className="mb-md flex-row items-center justify-between">
@@ -317,51 +344,61 @@ export default function TrackingScreen() {
 
       {/* Weekly date strip */}
       <View className="mb-md flex-row items-center gap-xs">
-        <View
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Bugüne dön"
+          accessibilityState={{ selected: selectedDate === todayKey }}
+          onPress={() => setRequestedDate(null)}
           className="items-center justify-center"
           style={{
             height: 48,
             minWidth: 62,
             paddingHorizontal: 8,
             borderRadius: 14,
-            backgroundColor: colors.primary,
+            backgroundColor: selectedDate === todayKey ? colors.primary : colors.surface,
           }}
         >
           <Typography
             variant="caption"
             style={{
-              color: isDark
-                ? colors.background
-                : '#FFFFFF',
+              color: selectedDate === todayKey
+                ? (isDark ? colors.background : '#FFFFFF')
+                : colors.text,
               fontFamily: 'Manrope_600SemiBold',
               fontSize: 11,
             }}
           >
             Bugün
           </Typography>
-        </View>
+        </Pressable>
 
         <View className="flex-1 flex-row gap-xs">
           {weekDays.map((day) => (
-            <View
+            <Pressable
               key={day.dateKey}
+              accessibilityRole="button"
+              accessibilityLabel={`${day.day} ${day.label}`}
+              accessibilityState={{ selected: selectedDate === day.dateKey, disabled: day.dateKey > todayKey }}
+              disabled={day.dateKey > todayKey}
+              onPress={() => setRequestedDate(day.dateKey === todayKey ? null : day.dateKey)}
               className="flex-1 items-center justify-center"
               style={{
                 height: 48,
                 minWidth: 0,
                 borderRadius: 11,
                 borderWidth: 1,
-                backgroundColor: day.isToday
+                opacity: day.dateKey > todayKey ? 0.45 : 1,
+                backgroundColor: selectedDate === day.dateKey
                   ? colors.primarySoft
                   : colors.surface,
-                borderColor: day.isToday
+                borderColor: selectedDate === day.dateKey
                   ? colors.primary
                   : colors.border,
               }}
             >
               <Typography
                 variant="caption"
-                tone={day.isToday ? 'default' : 'muted'}
+                tone={selectedDate === day.dateKey ? 'default' : 'muted'}
                 style={{
                   fontSize: 9,
                   lineHeight: 14,
@@ -375,14 +412,14 @@ export default function TrackingScreen() {
                 style={{
                   fontSize: 12,
                   lineHeight: 17,
-                  fontFamily: day.isToday
+                  fontFamily: selectedDate === day.dateKey
                     ? 'Manrope_700Bold'
                     : 'Manrope_500Medium',
                 }}
               >
                 {day.day}
               </Typography>
-            </View>
+            </Pressable>
           ))}
         </View>
       </View>
@@ -436,13 +473,21 @@ export default function TrackingScreen() {
         variant="h2"
         className="mb-sm"
       >
-        Günlük İlerleme
+        {selectedDate === todayKey ? 'Günlük İlerleme' : `${selectedDate.split('-').reverse().join('.')} İlerlemesi`}
       </Typography>
 
       <View className="mb-lg flex-row flex-wrap justify-between gap-y-sm">
-        {progressItems.map((item) => (
-          <View
+        {progressItems.map((item) => {
+          const percent = getProgressPercent(item);
+          const Container = item.title === 'Egzersiz' ? Pressable : View;
+          return (
+          <Container
             key={item.title}
+            {...(item.title === 'Egzersiz' ? {
+              accessibilityRole: 'button' as const,
+              accessibilityLabel: 'Aktivite detaylarını aç',
+              onPress: () => router.push('/tracking/activity'),
+            } : {})}
             style={{ width: '49%' }}
           >
             <Card
@@ -502,13 +547,7 @@ export default function TrackingScreen() {
                       lineHeight: 15,
                     }}
                   >
-                    {item.title === 'Su'
-  ? waterLogsQuery.isLoading || waterGoalQuery.isLoading
-    ? 'Yükleniyor...'
-    : waterLogsQuery.isError || waterGoalQuery.isError
-      ? 'Veri alınamadı'
-      : `${dailyWater.toLocaleString('tr-TR')} / ${dailyWaterGoal.toLocaleString('tr-TR')} ml`
-  : item.value}
+                    {getProgressValue(item)}
                   </Typography>
                 </View>
               </View>
@@ -527,15 +566,7 @@ export default function TrackingScreen() {
                   <View
                     className="h-full rounded-full"
                     style={{
-                      width: `${Math.min(
-  100,
-  Math.max(
-    0,
-    item.title === 'Su'
-      ? waterProgress
-      : item.progress,
-  ),
-)}%`,
+                      width: `${Math.min(100, Math.max(0, percent ?? 0))}%`,
                       backgroundColor: item.color,
                     }}
                   />
@@ -550,13 +581,16 @@ export default function TrackingScreen() {
                     textAlign: 'right',
                   }}
                 >
-                  %{item.title === 'Su' ? waterProgress : item.progress}
+                  {percent === null ? '—' : `%${percent}`}
                 </Typography>
               </View>
             </Card>
-          </View>
-        ))}
+          </Container>
+          );
+        })}
       </View>
+
+      <ActivityGoalCard key={userId ?? 'signed-out'} />
 
       {/* Quick records */}
       <Typography
@@ -580,7 +614,7 @@ onPress={() => {
   if (action.title === '+ Su Ekle') {
     router.push('/tracking/water');
   } else if (action.title === 'Aktivite Ekle') {
-    router.push('../tracking/activity');
+    router.push('/tracking/activity');
   }
 }}
   className="flex-1"
@@ -712,17 +746,27 @@ onPress={() => {
             borderRadius: 16,
           }}
         >
-          <WeeklyActivityChart
-            data={activityChartData}
-          />
-
-          <Typography
-            variant="caption"
-            tone="muted"
-            className="mt-md text-center"
-          >
-            Egzersiz kayıtların burada görüntülenecek.
-          </Typography>
+          {chartUnavailable ? (
+            <View className="items-center gap-sm py-lg">
+              <Typography variant="caption" tone="muted">
+                {!userId || chartQuery.isError ? 'Aktivite verileri alınamadı.' : 'Aktivite verileri yükleniyor...'}
+              </Typography>
+              {userId && chartQuery.isError ? (
+                <Pressable accessibilityRole="button" onPress={() => { void chartQuery.refetch(); }}>
+                  <Typography variant="label" tone="primary">Tekrar Dene</Typography>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : (
+            <>
+              <WeeklyActivityChart data={activityChartData} />
+              <Typography variant="caption" tone="muted" className="mt-md text-center">
+                {chartSummary.totalActivities === 0
+                  ? 'Bu dönemde aktivite kaydı bulunmuyor.'
+                  : `Toplam ${formatActivityDuration(chartSummary.totalDurationSeconds)} · ${chartSummary.totalActivities} aktivite`}
+              </Typography>
+            </>
+          )}
         </Card>
       </View>
 

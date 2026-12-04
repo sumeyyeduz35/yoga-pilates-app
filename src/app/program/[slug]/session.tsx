@@ -1,15 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Crypto from 'expo-crypto';
 import {
   router,
   useLocalSearchParams,
   useNavigation,
 } from 'expo-router';
+import { usePreventRemove } from 'expo-router/react-navigation';
 import {
+  useCallback,
   useEffect,
   useRef,
+  useState,
 } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  AppState,
   View,
 } from 'react-native';
 
@@ -34,6 +40,9 @@ import {
   useUserProgramExerciseProgressQuery,
   useUserProgramQuery,
 } from '@/features/program-progress/queries/program-progress-queries';
+import { useActivityTypesQuery, useAddAutomaticActivityMutation } from '@/features/tracking/queries/activity-queries';
+import type { AddAutomaticActivityInput } from '@/features/tracking/types/activity';
+import { DEFAULT_PROGRAM_ACTIVITY_INTENSITY, resolveProgramActivityType } from '@/features/tracking/utils/program-activity';
 import { useAuth } from '@/providers/auth-provider';
 import { useTheme } from '@/providers/theme-provider';
 
@@ -53,8 +62,20 @@ export default function ProgramSessionScreen() {
     });
   }, [navigation]);
 
-  const autoCompletingExerciseRef =
-    useRef<string | null>(null);
+  const autoCompletingExerciseRef = useRef<string | null>(null);
+  const completingRef = useRef(false);
+  const savingRef = useRef(false);
+  const pendingInputRef = useRef<AddAutomaticActivityInput | null>(null);
+  const savedSessionRef = useRef<string | null>(null);
+  const closePromptRef = useRef(false);
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  const [busy, setBusy] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error' | 'empty'>('idle');
+  const [savedCalories, setSavedCalories] = useState<number | null>(null);
+  const [exitAllowed, setExitAllowed] = useState(false);
+  const exitActionRef = useRef<(() => void) | null>(null);
+  const activityTypesQuery = useActivityTypesQuery(user?.id);
+  const automaticActivityMutation = useAddAutomaticActivityMutation();
 
   const programQuery =
     useProgramQuery(slug);
@@ -307,7 +328,7 @@ export default function ProgramSessionScreen() {
    */
 
   useEffect(() => {
-    if (!program || !userProgram) {
+    if (!program || !userProgram || !user || !exerciseProgressQuery.isSuccess || !program.exercises.length || exitAllowed) {
       return;
     }
 
@@ -315,8 +336,8 @@ export default function ProgramSessionScreen() {
       exerciseProgress ?? [];
 
     if (
-      session?.id ===
-      userProgram.id
+      session?.userProgramId === userProgram.id &&
+      session.userId === user.id && session.programId === program.id
     ) {
       return;
     }
@@ -342,7 +363,11 @@ export default function ProgramSessionScreen() {
 
     const newSession: ExerciseSession =
       {
-        id: userProgram.id,
+        id: Crypto.randomUUID(),
+        userId: user.id,
+        userProgramId: userProgram.id,
+        completedExerciseIds: [],
+        activeElapsedSeconds: 0,
         programId: program.id,
         programDayId: null,
 
@@ -400,228 +425,222 @@ export default function ProgramSessionScreen() {
     exerciseProgress,
     program,
     session?.id,
+    session?.userProgramId,
+    session?.userId,
+    session?.programId,
     setSession,
     userProgram,
+    user,
+    exerciseProgressQuery.isSuccess,
+    exitAllowed,
   ]);
 
-  /*
-   * 3 → 2 → 1 hazırlık sayacı
-   */
-
+  // Suspend active practice when the application loses foreground focus.
   useEffect(() => {
-    if (
-      session?.phase !==
-        'countdown' ||
-      countdownSeconds === null
-    ) {
-      return;
-    }
+    const subscription = AppState.addEventListener('change', (state) => {
+      setForeground(state === 'active');
+      if (state !== 'active' && !completingRef.current) {
+        useExerciseSessionStore.getState().pause();
+      }
+    });
+    return () => subscription.remove();
+  }, []);
 
-    if (countdownSeconds <= 0) {
-      startCurrentExercise();
-      return;
-    }
-
-    const timer = setTimeout(
-      () => {
+  // One timer owns both the countdown and elapsed duration. Count first,
+  // then decrement, so the last second is not lost.
+  useEffect(() => {
+    const phase = session?.phase;
+    const sessionId = session?.id;
+    if (!foreground || busy || exitAllowed || !sessionId || session?.userId !== user?.id || session?.programId !== program?.id ||
+        (phase !== 'countdown' && phase !== 'active' && phase !== 'resting')) return;
+    const timer = setInterval(() => {
+      const state = useExerciseSessionStore.getState();
+      if (AppState.currentState !== 'active' || completingRef.current ||
+          savingRef.current || closePromptRef.current ||
+          state.session?.id !== sessionId || state.session.phase !== phase ||
+          state.session.status === 'cancelled') return;
+      if (phase === 'countdown') {
         decrementCountdown();
-      },
-      1000,
-    );
-
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [
-    countdownSeconds,
-    decrementCountdown,
-    session?.phase,
-    startCurrentExercise,
-  ]);
-
-  /*
-   * Toplam aktif seans süresi
-   */
-
-  useEffect(() => {
-    if (
-      session?.phase !==
-        'active' &&
-      session?.phase !==
-        'resting'
-    ) {
-      return;
-    }
-
-    const timer = setInterval(
-      () => {
+        if (useExerciseSessionStore.getState().countdownSeconds === 0) startCurrentExercise();
+      } else if (phase === 'active') {
         incrementElapsedSeconds();
-      },
-      1000,
-    );
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [
-    incrementElapsedSeconds,
-    session?.phase,
-  ]);
-
-  /*
-   * Egzersiz sayacı
-   */
-
-  useEffect(() => {
-    if (
-      session?.phase !==
-        'active' ||
-      remainingSeconds === null ||
-      remainingSeconds <= 0
-    ) {
-      return;
-    }
-
-    const timer = setTimeout(
-      () => {
         decrementRemainingSeconds();
-      },
-      1000,
-    );
-
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [
-    decrementRemainingSeconds,
-    remainingSeconds,
-    session?.phase,
-  ]);
-
-  /*
-   * Dinlenme sayacı
-   */
-
-  useEffect(() => {
-    if (
-      session?.phase !==
-        'resting' ||
-      restRemainingSeconds === null
-    ) {
-      return;
-    }
-
-    if (
-      restRemainingSeconds <= 0
-    ) {
-      finishRest();
-      nextExercise();
-
-      return;
-    }
-
-    const timer = setTimeout(
-      () => {
+      } else {
+        incrementElapsedSeconds();
         decrementRest();
-      },
-      1000,
-    );
+        if (useExerciseSessionStore.getState().restRemainingSeconds === 0) {
+          finishRest();
+          nextExercise();
+        }
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [foreground, busy, exitAllowed, session?.id, session?.phase, session?.userId, session?.programId, user?.id, program?.id,
+    decrementCountdown, startCurrentExercise, incrementElapsedSeconds,
+    decrementRemainingSeconds, decrementRest, finishRest, nextExercise]);
 
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [
-    decrementRest,
-    finishRest,
-    nextExercise,
-    restRemainingSeconds,
-    session?.phase,
-  ]);
+  const saveActivity = useCallback(async (snapshot: ExerciseSession) => {
+    if (savedSessionRef.current === snapshot.id) return true;
+    if (savingRef.current) return false;
+    if (snapshot.activeElapsedSeconds <= 0) {
+      setSaveState('empty');
+      return true;
+    }
+    savingRef.current = true;
+    setSaveState('saving');
+    try {
+      if (!user || user.id !== snapshot.userId || !program || program.id !== snapshot.programId) {
+        throw new Error('Oturum sahibi veya program doğrulanamadı.');
+      }
+      let input = pendingInputRef.current;
+      if (!input || input.sessionId !== snapshot.id) {
+        let activityType = resolveProgramActivityType(activityTypesQuery.data ?? [], program.disciplineId);
+        if (!activityType) {
+          const refreshed = await activityTypesQuery.refetch();
+          activityType = resolveProgramActivityType(refreshed.data ?? [], program.disciplineId);
+        }
+        if (!activityType) throw new Error('Programın aktivite türü bulunamadı.');
+        const date = new Date(snapshot.completedAt ?? new Date().toISOString());
+        const performedOn = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+        input = {
+          userId: snapshot.userId,
+          userProgramId: snapshot.userProgramId,
+          sessionId: snapshot.id,
+          activityTypeId: activityType.id,
+          intensity: DEFAULT_PROGRAM_ACTIVITY_INTENSITY,
+          durationSeconds: snapshot.activeElapsedSeconds,
+          performedOn,
+          status: snapshot.status === 'completed' ? 'completed' : 'partial',
+          metadata: {
+            program_id: program.id,
+            program_title: program.title,
+            completed_exercise_count: snapshot.completedExerciseIds.length,
+            total_session_seconds: snapshot.elapsedSeconds,
+            intensity_estimated: true,
+          },
+        };
+        pendingInputRef.current = input;
+      }
+      const record = await automaticActivityMutation.mutateAsync(input);
+      if (!record) throw new Error('Aktivite kaydı doğrulanamadı.');
+      savedSessionRef.current = snapshot.id;
+      setSavedCalories(record.calories_burned);
+      setSaveState('saved');
+      return true;
+    } catch {
+      setSaveState('error');
+      return false;
+    } finally {
+      savingRef.current = false;
+    }
+  }, [user, program, activityTypesQuery, automaticActivityMutation]);
 
-  /*
-   * Süre 0 olduğunda hareketi
-   * otomatik tamamla
-   */
+  // Program progression and activity persistence are separate operations.
+  const handleExerciseCompleted = useCallback(async () => {
+    const snapshot = useExerciseSessionStore.getState().session;
+    if (!snapshot || snapshot.phase !== 'active' || !user || snapshot.userId !== user.id ||
+        !userProgram || snapshot.userProgramId !== userProgram.id || completingRef.current ||
+        savingRef.current || closePromptRef.current) return;
+    const exercise = snapshot.exercises[snapshot.currentExerciseIndex];
+    if (!exercise) return;
+    completingRef.current = true;
+    setBusy(true);
+    try {
+      await setExerciseCompletedMutation.mutateAsync({ programExerciseId: exercise.id, isCompleted: true });
+      const state = useExerciseSessionStore.getState();
+      if (state.session?.id !== snapshot.id) return;
+      state.markCurrentExerciseCompleted();
+      const completed = new Set([
+        ...(exerciseProgress ?? []).filter((item) => item.isCompleted).map((item) => item.programExerciseId),
+        ...(useExerciseSessionStore.getState().session?.completedExerciseIds ?? []),
+      ]);
+      const allCompleted = snapshot.exercises.every((item) => completed.has(item.id));
+      if (allCompleted && snapshot.currentExerciseIndex === snapshot.exercises.length - 1) {
+        await completeProgramMutation.mutateAsync(undefined);
+        if (useExerciseSessionStore.getState().session?.id !== snapshot.id) return;
+        complete();
+        const completedSession = useExerciseSessionStore.getState().session;
+        if (completedSession?.id === snapshot.id && completedSession.status === 'completed') {
+          await saveActivity(completedSession);
+        }
+      } else if (snapshot.currentExerciseIndex === snapshot.exercises.length - 1) {
+        // Do not declare completion when earlier movements remain unfinished.
+        Alert.alert('Eksik hareketler', 'Programı tamamlamak için önceki hareketleri tamamlamalısın.');
+        pause();
+      } else if (exercise.restSeconds && exercise.restSeconds > 0) {
+        startRest(exercise.restSeconds);
+      } else {
+        nextExercise();
+      }
+    } catch {
+      Alert.alert('İşlem tamamlanamadı', 'Hareketi tamamlamayı tekrar deneyebilirsin.');
+      pause();
+    } finally {
+      completingRef.current = false;
+      if (AppState.currentState !== 'active') pause();
+      setBusy(false);
+    }
+  }, [user, userProgram, exerciseProgress, setExerciseCompletedMutation, completeProgramMutation,
+    complete, pause, startRest, nextExercise, saveActivity]);
 
   useEffect(() => {
-    if (
-      session?.phase !==
-        'active' ||
-      !currentExercise?.durationSeconds ||
-      remainingSeconds !== 0
-    ) {
+    if (session?.phase !== 'active' || !currentExercise?.durationSeconds || remainingSeconds !== 0) {
+      autoCompletingExerciseRef.current = null;
       return;
     }
+    if (!foreground || busy || exitAllowed || autoCompletingExerciseRef.current === currentExercise.id) return;
+    autoCompletingExerciseRef.current = currentExercise.id;
+    void handleExerciseCompleted();
+  }, [session?.phase, currentExercise, remainingSeconds, foreground, busy, exitAllowed, handleExerciseCompleted]);
 
-    if (
-      autoCompletingExerciseRef
-        .current ===
-      currentExercise.id
-    ) {
+  const leave = useCallback((action: () => void) => {
+    exitActionRef.current = action;
+    setExitAllowed(true);
+  }, []);
+
+  useEffect(() => {
+    if (!exitAllowed || !exitActionRef.current) return;
+    const action = exitActionRef.current;
+    exitActionRef.current = null;
+    resetGuidancePlayer();
+    clearSession();
+    action();
+  }, [exitAllowed, resetGuidancePlayer, clearSession]);
+
+  const requestClose = useCallback((action: () => void) => {
+    if (completingRef.current || savingRef.current || closePromptRef.current) return;
+    const snapshot = useExerciseSessionStore.getState().session;
+    if (!snapshot || snapshot.activeElapsedSeconds <= 0 || savedSessionRef.current === snapshot.id) {
+      leave(action);
       return;
     }
+    const finalize = async () => {
+      closePromptRef.current = false;
+      if (snapshot.status !== 'completed' && snapshot.status !== 'cancelled') {
+        useExerciseSessionStore.getState().cancel();
+      }
+      const finalSession = useExerciseSessionStore.getState().session;
+      if (!finalSession || finalSession.id !== snapshot.id) return;
+      if (await saveActivity(finalSession)) leave(action);
+      else Alert.alert('Aktivite kaydedilemedi', 'Bağlantını kontrol edip tekrar deneyebilirsin.');
+    };
+    if (snapshot.status === 'completed' || snapshot.status === 'cancelled') {
+      void finalize();
+      return;
+    }
+    closePromptRef.current = true;
+    useExerciseSessionStore.getState().pause();
+    Alert.alert('Seansı bitir?', 'Gerçekleştirdiğin egzersiz süresi kısmi aktivite olarak kaydedilecek.', [
+      { text: 'Devam Et', style: 'cancel', onPress: () => { closePromptRef.current = false; } },
+      { text: 'Kaydet ve Çık', onPress: () => { void finalize(); } },
+    ], { cancelable: false });
+  }, [leave, saveActivity]);
 
-    autoCompletingExerciseRef.current =
-      currentExercise.id;
+  usePreventRemove(Boolean(session) && !exitAllowed, ({ data }) => {
+    requestClose(() => navigation.dispatch(data.action));
+  });
 
-    setExerciseCompletedMutation.mutate(
-      {
-        programExerciseId:
-          currentExercise.id,
-
-        isCompleted: true,
-      },
-      {
-        onSuccess: () => {
-          autoCompletingExerciseRef.current =
-            null;
-
-          if (isLastExercise) {
-            completeProgramMutation.mutate(
-              undefined,
-              {
-                onSuccess: () => {
-                  complete();
-                },
-              },
-            );
-
-            return;
-          }
-
-          if (
-            currentExercise.restSeconds &&
-            currentExercise.restSeconds >
-              0
-          ) {
-            startRest(
-              currentExercise
-                .restSeconds,
-            );
-
-            return;
-          }
-
-          nextExercise();
-        },
-
-        onError: () => {
-          autoCompletingExerciseRef.current =
-            null;
-        },
-      },
-    );
-  }, [
-    complete,
-    completeProgramMutation,
-    currentExercise,
-    isLastExercise,
-    nextExercise,
-    remainingSeconds,
-    session?.phase,
-    setExerciseCompletedMutation,
-    startRest,
-  ]);
+  const handleClose = () => requestClose(() => router.back());
 
   /*
    * Loading
@@ -654,7 +673,7 @@ export default function ProgramSessionScreen() {
   if (
     !program ||
     !userProgram ||
-    !session
+    !session || !user || session.userId !== user.id || session.userProgramId !== userProgram.id
   ) {
     return (
       <View className="flex-1 items-center justify-center bg-background px-lg">
@@ -684,73 +703,28 @@ export default function ProgramSessionScreen() {
     );
   }
 
-  const progress =
-    getExerciseSessionProgress(
-      session,
+  const progress = getExerciseSessionProgress({
+    ...session,
+    completedExerciseIds: [...new Set([
+      ...(exerciseProgress ?? []).filter((item) => item.isCompleted).map((item) => item.programExerciseId),
+      ...session.completedExerciseIds,
+    ])],
+  });
+
+  // A finalized partial session stays frozen until its record is saved.
+  if (session.status === 'cancelled') {
+    return (
+      <SessionScreen>
+        <View className="flex-1 justify-center gap-md">
+          <Typography variant="h2">Seans Sonlandırıldı</Typography>
+          <Typography variant="body" tone="muted">
+            {saveState === 'saving' ? 'Aktivite kaydediliyor...' : 'Aktivite kaydını tamamlayarak programa dönebilirsin.'}
+          </Typography>
+          <Button label="Kaydet ve Programa Dön" fullWidth onPress={handleClose} />
+        </View>
+      </SessionScreen>
     );
-
-  /*
-   * Genel handlers
-   */
-
-  const handleClose = () => {
-    resetGuidancePlayer();
-    clearSession();
-    router.back();
-  };
-
-  const handleExerciseCompleted =
-    () => {
-      if (
-        !currentExercise ||
-        setExerciseCompletedMutation
-          .isPending ||
-        completeProgramMutation
-          .isPending
-      ) {
-        return;
-      }
-
-      setExerciseCompletedMutation.mutate(
-        {
-          programExerciseId:
-            currentExercise.id,
-
-          isCompleted: true,
-        },
-        {
-          onSuccess: () => {
-            if (isLastExercise) {
-              completeProgramMutation.mutate(
-                undefined,
-                {
-                  onSuccess: () => {
-                    complete();
-                  },
-                },
-              );
-
-              return;
-            }
-
-            if (
-              currentExercise.restSeconds &&
-              currentExercise.restSeconds >
-                0
-            ) {
-              startRest(
-                currentExercise
-                  .restSeconds,
-              );
-
-              return;
-            }
-
-            nextExercise();
-          },
-        },
-      );
-    };
+  }
 
   /*
    * Hazırlık ekranı
@@ -950,17 +924,13 @@ export default function ProgramSessionScreen() {
   ) {
     return (
       <SessionCompletion
-        completedExerciseCount={
-          session.exercises.length
-        }
-        elapsedSeconds={
-          session.elapsedSeconds
-        }
-        onReturn={() => {
-          resetGuidancePlayer();
-          clearSession();
-          router.back();
-        }}
+        completedExerciseCount={session.completedExerciseIds.length}
+        elapsedSeconds={session.elapsedSeconds}
+        activeElapsedSeconds={session.activeElapsedSeconds}
+        caloriesBurned={savedCalories}
+        saveState={saveState}
+        onRetry={() => { void saveActivity(session); }}
+        onReturn={handleClose}
       />
     );
   }
@@ -1112,13 +1082,11 @@ export default function ProgramSessionScreen() {
         supportsMuscleOverlay
       }
       completeLoading={
-        setExerciseCompletedMutation
-          .isPending ||
-        completeProgramMutation
-          .isPending
+        busy || setExerciseCompletedMutation.isPending || completeProgramMutation.isPending
       }
       onClose={handleClose}
       onTogglePause={() => {
+        if (completingRef.current || savingRef.current || !foreground) return;
         if (isPaused) {
           resume();
           return;
@@ -1127,7 +1095,7 @@ export default function ProgramSessionScreen() {
         pause();
       }}
       onPressPrevious={() => {
-        if (!isPaused) {
+        if (!isPaused || completingRef.current || savingRef.current) {
           return;
         }
 
@@ -1138,7 +1106,7 @@ export default function ProgramSessionScreen() {
           return;
         }
 
-        handleExerciseCompleted();
+        void handleExerciseCompleted();
       }}
       onSelectView={
         setView
